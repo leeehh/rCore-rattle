@@ -12,6 +12,8 @@ make build MODE=debug BASE=2
 
 本节使用 `MODE=debug`；日常运行和实验验收继续使用原有命令。
 
+> **启动栈提示**：`TASK_MANAGER` 初始化在 `boot_stack` 上执行。任务数组中的系统调用计数器合计约占 51 KiB，构造和返回任务管理器时还可能产生临时副本，尤其在 `MODE=debug` 下，可能导致启动栈溢出。当前 [os/src/entry.asm](os/src/entry.asm) 使用 `.space 4096 * 16` 预留 64 KiB 启动栈；若容量不足，可按需要增大该值，重新构建，并在实验报告中说明原因。[os/src/config.rs](os/src/config.rs) 中的 `KERNEL_STACK_SIZE` 控制任务内核栈，调整它不会增大 `boot_stack`。
+
 先按下表阅读源码：
 
 | 阅读位置 | 关注内容 |
