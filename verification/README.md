@@ -92,7 +92,12 @@ make check-bss
 | [panic.rt](properties/panic.rt) | 调用内核的 panic 处理流程后，退出设备收到失败命令 `0x13333`。 |
 | [exit.rt](properties/exit.rt) | 重置命令原样通过，普通状态 `0x10001` 编码为 `0x13333`。 |
 
-各章的 AnTT 导入统一使用 `Rattle.rcore` 命名空间。驱动将本章的 [Invariants.antt](proofs/Invariants.antt) 与 `main:tools/verification/proofs/Lib.antt` 一同交给 `theorem`。公用库提供自动证明规则和算术失败处理函数 `failed_operator` 的证明。该证明改编自 Rattle 的 `library/core/proofs/Process.antt`，Apache 2.0 许可证随库保存在 `main:tools/verification/proofs/LICENSE`。
+各章使用 `Rattle.rcore` 命名空间。`make verify` 将本目录下的两份证明文件交给 `rattle theorem`。
+
+- [proofs/Lib.antt](proofs/Lib.antt) 定义默认自动证明规则，并手写算术失败处理函数 `failed_operator` 的证明。该证明改编自 Rattle 的 `library/core/proofs/Process.antt`，附 [Apache 2.0 许可证](proofs/LICENSE)。
+- [proofs/Invariants.antt](proofs/Invariants.antt) 定义 BSS 清零循环的不变式和终止度量。
+
+本章的 `proofs/Lib.antt` 从 `main:tools/verification/proofs/Lib.antt` 引入，后续可直接在本章查看和修改。驱动仅在本章缺少该文件时使用框架的默认版本。
 
 ## MIR 与外部代码
 
