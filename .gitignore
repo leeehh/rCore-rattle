@@ -1,6 +1,5 @@
 # Rust build products and local editor files.
 target/
-user/build/
 ci-user/
 *.swp
 *.swo
@@ -72,3 +71,10 @@ __pycache__/
 !/.ai/submissions/
 !/.ai/submissions/**
 # <<< course-tool records
+
+Cargo.lock
+os/src/link_app.S
+os/.gdb_history
+
+# Independent checkout of the user programs for ch2 through ch8.
+/user/
