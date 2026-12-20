@@ -1,0 +1,49 @@
+// Only the language items needed by the shared Rust dialect. The checked
+// arithmetic failure path aborts. Its implementation is proved in proofs/.
+// Each #[total] caller must show that the abort is unreachable.
+#[lang = "prelude"]
+pub mod prelude {
+    pub use crate::concat;
+}
+
+// Expose Rattle's built-in literal concatenation to the shared println! macro.
+#[macro_export]
+macro_rules! concat {
+    ($left:literal, $right:literal) => { builtin # concat };
+}
+
+#[lang = "drop"]
+pub trait Drop { fn drop(&mut self); }
+#[intrinsic = "abort"]
+pub fn abort() -> !;
+
+#[lang = "failed_operator"]
+pub fn failed_operator(reason: u8) -> !
+    ensures { ⊥ }
+    total_if { ⊤ }
+    panics_only_if { ⊤ }
+{
+    abort()
+}
+
+// Read-only string literals. Contracts inspect the underlying byte sequence.
+// No raw slice construction, indexing, or Unicode operations are used.
+#[lang = "non_null"]
+pub struct NonNull<T>;
+
+#[lang = "ref_slice"]
+pub struct RefSlice<'a, T> {
+    start: NonNull<T>,
+    len: usize,
+}
+
+#[lang = "ref_str"]
+pub struct RefStr<'a> {
+    bytes: &'a [u8],
+}
+
+#[lang = "copy"]
+pub trait Copy {}
+impl<T> Copy for NonNull<T> {}
+impl<T> Copy for RefSlice<'_, T> {}
+impl Copy for RefStr<'_> {}
