@@ -1,0 +1,18 @@
+// Only the language items needed by the shared Rust dialect. The checked
+// arithmetic failure path aborts. Its implementation is proved in proofs/.
+// Each #[total] caller must show that the abort is unreachable.
+#[lang = "prelude"]
+pub mod prelude {}
+#[lang = "drop"]
+pub trait Drop { fn drop(&mut self); }
+#[intrinsic = "abort"]
+pub fn abort() -> !;
+
+#[lang = "failed_operator"]
+pub fn failed_operator(reason: u8) -> !
+    ensures { ⊥ }
+    total_if { ⊤ }
+    panics_only_if { ⊤ }
+{
+    abort()
+}

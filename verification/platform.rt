@@ -16,6 +16,21 @@ pub struct Model {
 }
 
 impl Model {
+    /// Model a single boot with page-relative addresses and logging off.
+    /// The caller sees only the bounds and initial state guaranteed by the HAL.
+    #[total]
+    pub fn at_boot() -> (Model, u64, u64, u8)
+        ensures bounds { result.1 ≤ result.2 × result.3 ≤ 5 }
+        ensures window { result.0.memory.cursor ≡ result.1 × result.0.memory.end ≡ result.2 }
+        ensures cold { result.0.console.stage ≡ specs.cold × result.0.console.remaining ≡ result.3 }
+        ensures idle { result.0.device.sent ≡ false }
+    {
+        let start = 0u64;
+        let end = 4096u64;
+        let ceiling = 0u8;
+        (Model::new(start, end, start, 255, ceiling), start, end, ceiling)
+    }
+
     #[total]
     pub fn new(start: u64, end: u64, address: u64, value: u8, ceiling: u8) -> Model
         ensures window { result.memory.cursor ≡ start × result.memory.end ≡ end }

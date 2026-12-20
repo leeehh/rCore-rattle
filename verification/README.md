@@ -7,6 +7,8 @@
 | 部署 | [rust_main](../os/src/main.rs) | [Rv64](../os/src/platform/mod.rs) | Cargo 编译的 RV64 内核，由 RustSBI 和 QEMU 运行 |
 | 验证 | [main.rt](main.rt) | [Model](platform.rt) | Rattle 在 x86-64 Linux 目标模型下检查的程序 MIR |
 
+两个入口各启动一次。RV64 从链接符号和编译时 `LOG` 取得参数，设备未停机时进入 `wfi` 等待。验证入口从 [Model::at_boot](platform.rt) 取得平台和参数，调用同一个 `kernel::boot::run`，证明已提交 `0x5555` 后结束。模型只描述请求，不模拟设备停机或等待循环。
+
 ## 在 os 目录运行
 
 ```sh
@@ -36,13 +38,14 @@ make check-bss
 | `os/src/kernel/mod.rs` | `src/kernel.rt` | 内核模块声明 |
 | `os/src/kernel/{boot,bss,exit,logging,panic}.rs` | `src/kernel/*.rt` | 实际控制流、清零循环、编码、日志筛选和失败处理 |
 | `verification/{main,platform}.rt` | `src/{main,platform}.rt` | 手写的验证入口和平台模块入口 |
+| `verification/{lang_items,properties}.rt` | `src/{lang_items,properties}.rt` | Rattle 语言项和独立证明 |
 | `verification/platform/*.rt` | `src/platform/*.rt` | 内存、控制台和退出设备模型，保留子模块层级 |
 
 `rs2rt` 将独立行 `//@` 替换为等宽空白，检查标注位置及擦除后的 Rust 语法。脚本再次使用 `--check` 核对生成树。RV64 专有的入口汇编、链接符号、MMIO、SBI、格式化及等待循环保留在部署路径。
 
 ## 平台模型
 
-[platform.rt](platform.rt) 组装 `Model`，将各子模块的状态映射到 HAL 的 Ghost 成员，并把平台调用转发给对应模型。[验证入口](main.rt) 用 `Model::new` 指定 BSS 范围、观察地址、旧字节和日志阈值。
+[platform.rt](platform.rt) 组装 `Model`，将各子模块的状态映射到 HAL 的 Ghost 成员，并把平台调用转发给对应模型。[验证入口](main.rt) 通过 `Model::at_boot` 获得一组初态。模型实例用相对地址 `[0, 4096)` 表示一页 BSS，默认关闭日志。入口证明只依赖 `at_boot` 契约给出的有序端点、合法阈值和初始状态。[boot::run](../os/src/kernel/boot.rs) 的证明覆盖所有满足契约的参数，包括空区间和 0 到 5 的全部日志阈值。
 
 | 子模块 | 状态和操作 |
 | --- | --- |
@@ -61,7 +64,7 @@ make check-bss
 - **正常退出。** 只有完成规定的输出才能请求 `0x5555`。[exit_word](../os/src/kernel/exit.rs) 保留三个特殊命令，其余输入的低 16 位移到高半字，低半字为 `0x3333`。发送后进入终态，不能再提交第二条命令。
 - **Panic。** [平台 panic handler](../os/src/platform/lang_items.rs) 使用独立的诊断上下文，调用 [panic::fail](../os/src/kernel/panic.rs)。该路径必须先请求报告错误，再提交 `0x13333`。这项证明从进入失败处理函数开始，不推断异常一定能转入该处理函数。
 
-[验证入口](main.rt) 对任意合法参数检查启动和清零模型，并在 `main` 中调用具体实例。[Lib.antt](proofs/Lib.antt) 提供自动证明规则及检查算术失败时的 `failed_operator` 证明，后者改编自 Rattle 的 `library/core/proofs/Process.antt`，见 [Apache 2.0 许可证](proofs/LICENSE)。
+[独立证明](properties.rt) 包括任意观察点的清零效果、panic 诊断与失败退出、重置命令和普通退出码。尤其是观察点恰好等于 `end` 时，字节应保持原值。这些函数不在正常启动路径上，`theorem` 对它们逐一检查。[语言项](lang_items.rt) 提供验证所需的最小运行支持。[Lib.antt](proofs/Lib.antt) 提供自动证明规则及检查算术失败时的 `failed_operator` 证明，后者改编自 Rattle 的 `library/core/proofs/Process.antt`，见 [Apache 2.0 许可证](proofs/LICENSE)。
 
 ## MIR 与外部代码
 

@@ -75,12 +75,13 @@ def generate(tool, source, out):
         # The input directory is the converter's crate root and a submodule
         # of the verification crate, so expose mod.rt as NAME.rt.
         (modules / "mod.rt").rename(src / f"{name}.rt")
-    shutil.copyfile(HERE / "platform.rt", src / "platform.rt")
+    for name in ("main.rt", "lang_items.rt", "platform.rt", "properties.rt"):
+        shutil.copyfile(HERE / name, src / name)
     for model in (HERE / "platform").rglob("*.rt"):
         dest = src / model.relative_to(HERE)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(model, dest)
-    return shutil.copyfile(HERE / "main.rt", src / "main.rt")
+    return src / "main.rt"
 
 
 def antt_files(folder):

@@ -28,10 +28,10 @@ from std.Path use refl
 pub ruleset default_tactic = (bit_laws, digit_laws, lengths)
 
 mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
-  pub failed_operator-by_hand : goals.failed_operator
-  failed_operator-by_hand G B g uses _ _ =
-      implementing src.failed_operator [] (goal_contract contracts.failed_operator-contract none B g)
-        (known_by G B.callees goals.failed_operator-uses uses) refl refl
+  pub lang_items-failed_operator-by_hand : goals.lang_items-failed_operator
+  lang_items-failed_operator-by_hand G B g uses _ _ =
+      implementing src.lang_items-failed_operator [] (goal_contract contracts.lang_items-failed_operator-contract none B g)
+        (known_by G B.callees goals.lang_items-failed_operator-uses uses) refl refl
         λ _ _ _ _ _. do
           facts ← learn [ "pre" ] (second _ ⨾ observed_possible _)
           aborting ((facts.1).2 panic (record { lower = tt }))

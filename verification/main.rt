@@ -2,64 +2,15 @@
 
 pub mod hal;
 pub mod kernel;
+pub mod lang_items;
 mod platform;
-use platform::Model;
-
-// Only the language items needed by the shared Rust dialect. The checked
-// arithmetic failure path aborts. Its implementation is proved in proofs/.
-// Each #[total] caller must show that the abort is unreachable.
-#[lang = "prelude"]
-pub mod prelude {}
-#[lang = "drop"]
-pub trait Drop { fn drop(&mut self); }
-#[intrinsic = "abort"]
-pub fn abort() -> !;
-
-#[lang = "failed_operator"]
-pub fn failed_operator(reason: u8) -> !
-    ensures { ⊥ }
-    total_if { ⊤ }
-    panics_only_if { ⊤ }
-{
-    abort()
-}
-
-// Check the composition with the platform model for any valid boot inputs.
-// The same generic kernel is instantiated with the RV64 port in os/src/main.rs.
-#[total]
-fn check_boot(start: u64, end: u64, ceiling: u8)
-    requires { (start ≤ end) × (ceiling ≤ 5) }
-{
-    let mut board = Model::new(start, end, start, 255, ceiling);
-    kernel::boot::run(&mut board, start, end, ceiling);
-    prove! { board.device.sent ≡ true × board.device.command ≡ 0x5555 };
-}
-
-// Observe the memory exactly at completion of the clear, before the logger
-// can use any globals. Both the address and the old byte are unrestricted.
-#[total]
-fn check_memory(start: u64, end: u64, address: u64, value: u8)
-    requires { start ≤ end }
-{
-    let mut board = Model::new(start, end, address, value, 0);
-    kernel::bss::clear(&mut board, start, end);
-    prove! { start ≤ address → address < end → board.memory.value ≡ 0 };
-    prove! { address < start → board.memory.value ≡ value };
-    prove! { end ≤ address → board.memory.value ≡ value };
-}
+mod properties;
 
 #[total]
 fn main() {
-    check_memory(4096, 8192, 8191, 255);
-    check_memory(4096, 8192, 8192, 255);
-    check_boot(4096, 8192, 5);
-    check_boot(4096, 4096, 0);
+    let (mut port, start, end, ceiling) = platform::Model::at_boot();
+    kernel::boot::run(&mut port, start, end, ceiling);
 
-    let mut fault = Model::new(0, 0, 0, 0, 0);
-    kernel::panic::fail(&mut fault);
-    prove! { fault.device.sent ≡ true × fault.device.command ≡ 0x1_3333 };
-
-    let reset = kernel::exit::exit_word(kernel::exit::RESET);
-    let ordinary = kernel::exit::exit_word(0x10001);
-    prove! { reset ≡ 0x7777 × ordinary ≡ 0x1_3333 };
+    // The model ends at the shutdown request. Only RV64 falls back to wfi.
+    prove! { port.device.sent ≡ true × port.device.command ≡ 0x5555 };
 }
