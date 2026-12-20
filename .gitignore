@@ -1,34 +1,26 @@
-.*/*
-!.github/*
-!.vscode/settings.json
-!.devcontainer/devcontainer.json
+# Build output and generated kernel files
+target/
+Cargo.lock
+/os/src/link_app.S
+/os/last-*
+/os/.gdb_history
+/os/virt.out
+/os/vendor/
+/os/src/linker.ld
 
-.idea/*
-**/target/
-**/Cargo.lock
-
-# Separate checkout for the user programs in chapters 2–8.
+# Independent checkout for chapters 2 through 8
 /user/
 
-os/target/*
-os/.idea/*
-os/src/link_app.S
-os/src/linker.ld
-os/last-*
-os/.gdb_history
-os/virt.out
-tools/
-pushall.sh
-.vscode/*.log
-
-# Local coding-agent docs and config
-/AGENTS.md
-/CLAUDE.md
-/GEMINI.md
-/.aider*
-/.cursor/
-/.windsurf/
-/.roo/
-/.kiro/
-/.cody/
-/.copilot/
+# Keep machine-local settings and session data out of Git
+/.*/
+!/.cargo/
+!/.github/
+!/.devcontainer/
+.idea/
+.vscode/
+*.bak
+*.swp
+*.swo
+*~
+__pycache__/
+*.py[cod]
