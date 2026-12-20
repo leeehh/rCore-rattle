@@ -44,8 +44,5 @@ pub fn console_getchar() -> usize {
 /// use sbi call to shutdown the kernel
 pub fn shutdown() -> ! {
     sbi_call(SBI_SRST, 0, 0, 0);
-    // Avoid recursing through the panic handler if shutdown fails.
-    loop {
-        core::hint::spin_loop();
-    }
+    panic!("It should shutdown!");
 }
