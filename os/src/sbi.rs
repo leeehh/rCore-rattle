@@ -9,8 +9,8 @@ const SBI_SET_TIMER: usize = 0;
 const SBI_CONSOLE_PUTCHAR: usize = 1;
 /// console getchar sbi call id
 const SBI_CONSOLE_GETCHAR: usize = 2;
-/// shutdown sbi call id
-const SBI_SHUTDOWN: usize = 8;
+/// System Reset extension (SRST), function 0.
+const SBI_SRST: usize = 0x5352_5354;
 
 /// general sbi call
 #[inline(always)]
@@ -20,7 +20,7 @@ fn sbi_call(which: usize, arg0: usize, arg1: usize, arg2: usize) -> usize {
         asm!(
             "ecall",     // sbi call
             inlateout("x10") arg0 => ret, // sbi call arg0 and return value
-            in("x11") arg1, // sbi call arg1
+            inlateout("x11") arg1 => _, // sbi call arg1
             in("x12") arg2, // sbi call arg2
             in("x16") 0, // for sbi call id args need 2 reg (x16, x17)
             in("x17") which,// sbi call id
@@ -46,6 +46,9 @@ pub fn console_getchar() -> usize {
 
 /// use sbi call to shutdown the kernel
 pub fn shutdown() -> ! {
-    sbi_call(SBI_SHUTDOWN, 0, 0, 0);
-    panic!("It should shutdown!");
+    sbi_call(SBI_SRST, 0, 0, 0);
+    // Avoid recursing through the panic handler if shutdown fails.
+    loop {
+        core::hint::spin_loop();
+    }
 }

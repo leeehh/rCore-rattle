@@ -149,7 +149,7 @@ impl ProcessControlBlock {
             ustack_top,
             KERNEL_SPACE.exclusive_access().token(),
             kstack_top,
-            trap_handler as usize,
+            trap_handler as *const () as usize,
         );
         // add main thread to the process
         let mut process_inner = process.inner_exclusive_access();
@@ -213,7 +213,7 @@ impl ProcessControlBlock {
             user_sp,
             KERNEL_SPACE.exclusive_access().token(),
             task.kstack.get_top(),
-            trap_handler as usize,
+            trap_handler as *const () as usize,
         );
         trap_cx.x[10] = args.len();
         trap_cx.x[11] = argv_base;

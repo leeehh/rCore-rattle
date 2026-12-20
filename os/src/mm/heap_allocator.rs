@@ -17,7 +17,7 @@ pub fn init_heap() {
     unsafe {
         HEAP_ALLOCATOR
             .lock()
-            .init(HEAP_SPACE.as_ptr() as usize, KERNEL_HEAP_SIZE);
+            .init(&raw mut HEAP_SPACE as usize, KERNEL_HEAP_SIZE);
     }
 }
 
@@ -29,7 +29,7 @@ pub fn heap_test() {
         fn sbss();
         fn ebss();
     }
-    let bss_range = sbss as usize..ebss as usize;
+    let bss_range = sbss as *const () as usize..ebss as *const () as usize;
     let a = Box::new(5);
     assert_eq!(*a, 5);
     assert!(bss_range.contains(&(a.as_ref() as *const _ as usize)));
