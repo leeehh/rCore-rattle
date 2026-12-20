@@ -1,0 +1,11 @@
+[package]
+name = "rs2rt"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+ra_ap_syntax = "0.0.328"
+
+[dev-dependencies]
+tempfile = "3"

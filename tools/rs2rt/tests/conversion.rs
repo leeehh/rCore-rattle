@@ -1,0 +1,177 @@
+use rs2rt::convert;
+
+const HEADER: &str = "//@ #![dialect(Rust)]\n";
+
+fn checked(body: &str) -> String {
+    convert(&format!("{HEADER}{body}")).unwrap()
+}
+
+fn rejects(body: &str) {
+    let result = convert(&format!("{HEADER}{body}"));
+    assert!(result.is_err(), "accepted {body:?}");
+}
+
+#[test]
+fn preserves_layout_and_ignores_markers_in_rust_tokens() {
+    let body = r####"//! //@ #![dialect(Rattle)]
+/// //@ #[cfg(unix)]
+// ordinary //@ remove_me
+/* outer
+   /* inner */
+   //@ unsafe { write() }
+*/
+const S: &str = "hello
+//@ this isn't a contract";
+const B: &[u8] = br###"some
+//@ ensures { no }
+"###;
+const R: &str = r#"quote "
+//@ not a contract
+"#;
+const C: char = '/';
+fn borrow<'a>(x: &'a u32) -> &'a u32 { x }
+"####;
+    assert_eq!(checked(body), format!("    #![dialect(Rust)]\n{body}"));
+}
+
+#[test]
+fn multiline_where_clause_named_contract_and_statement() {
+    let body = r#"    //@ #[total]
+pub fn choose<T>(x: T) -> T
+where
+    T: Copy,
+    //@ requires good { ⊤ }
+    //@ ensures {
+    //@     result ≡ x
+    //@ }
+{
+    //@ prove! { (x ≡ x) };
+    x
+}"#;
+    for source in [body.to_owned(), body.replace('\n', "\r\n")] {
+        let input = format!("{HEADER}{source}");
+        let output = convert(&input).unwrap();
+        assert_eq!(output.len(), input.len());
+        assert_eq!(output, input.replace("//@", "   "));
+    }
+}
+
+#[test]
+fn ghost_imports_fields_and_parameters() {
+    let body = r#"//@ ghost { from std.List use map };
+struct Pair {
+    left: u32,
+    right: u32,
+    //@ ghost sorted: { left ≤ right },
+}
+impl Pair {
+    //@ #[never_panics]
+    fn first(&self) -> u32
+        //@ ghost limit: { ℕ }
+        //@ requires { self.now.left ≤ limit }
+        //@ ensures { result ≡ self.now.left }
+    {
+        self.left
+    }
+}"#;
+    assert_eq!(
+        checked(body),
+        format!("{HEADER}{body}").replace("//@", "   ")
+    );
+}
+
+#[test]
+fn allow_only_test_configuration() {
+    checked("#[cfg ( test )]\nmod tests { #[test] fn run() {} }");
+    checked("const TEXT: &str = \"cfg!(unix) #[cfg_attr(test, inline)]\";");
+    for body in [
+        "#[cfg(unix)] fn f() {}",
+        "#![cfg(test)]",
+        "#[cfg(not(test))] fn f() {}",
+        "#[cfg(any(test))] fn f() {}",
+        "#[cfg_attr(test, inline)] fn f() {}",
+        "fn f() { if cfg!(test) {} }",
+        "fn f() { println!(\"{}\", cfg!(feature = \"alt\")); }",
+        r#"fn f() -> u32 { core::cfg_select! { target_arch = "riscv64" => 1, _ => 2 } }"#,
+        "use core::cfg_select as choose;",
+        "use core::{r#cfg_select as choose};",
+        r#"use core::include as load; load!("other.rs");"#,
+        "fn f() { debug_assert!({ side_effect(); true }); }",
+        r#"const E: &str = env!("APP");"#,
+        r#"fn f() -> bool { file!().ends_with(".rs") }"#,
+        "use core::module_path as caller;",
+        "macro_rules! flag { () => { true } }",
+        "include!(\"other.rs\");",
+        "#[path = \"other.rs\"] mod hidden;",
+        "#[total] fn f() {}",
+        "fn f() { prove! { 1 }; }",
+        "fn ghost() {}",
+    ] {
+        rejects(body);
+    }
+}
+
+#[test]
+fn errors_refer_to_original_file_positions() {
+    let msg = convert(&format!("{HEADER}fn f() {{}} //@ #[total]")).unwrap_err();
+    assert!(msg.starts_with("2:11:"), "{msg}");
+    let msg = convert(&format!("{HEADER}\n  //@ let x = 3;\n")).unwrap_err();
+    assert!(msg.starts_with("3:3:"), "{msg}");
+    assert!(convert("fn unmarked() {}").is_err());
+    rejects("fn broken( {}");
+    rejects("//@ #![dialect(Rust)]");
+    rejects("//@ #![dialect(Rattle)]");
+    rejects("//@ #[cfg(test)]\nfn f() {}");
+}
+
+#[test]
+fn reject_annotations_outside_their_grammar_positions() {
+    for body in [
+        "//@ requires { ⊤ }\nfn f() {}",
+        "fn f(\n//@ requires { ⊤ }\nx: u32) {}",
+        "fn f()\n//@ ensures { ⊤ }\n-> u32 { 0 }",
+        "fn f<T>()\n//@ ensures { ⊤ }\nwhere T: Copy {}",
+        "fn f() {\n//@ ensures { ⊤ }\n}",
+        "fn f() {\n//@ #[total]\nlet _ = 5;\n}",
+        "pub\n//@ #[total]\nfn f() {}",
+        "//@ #[total]\nstruct S;",
+        "fn f() { call!(\n//@ prove! { ⊤ };\n); }",
+        "fn f() { let a =\n//@ prove! { ⊤ };\n1; }",
+        "fn f() -> u32 { 3\n//@ prove! { ⊤ };\n}",
+        "fn f() {\n//@ ghost { use std.Nat };\n}",
+        "struct S { a: u32\n//@ ghost ok: { ⊤ },\n}",
+        "fn f() {\n//@ ghost a: { ℕ }\n}",
+        "//@ prove! { ⊤ };",
+    ] {
+        rejects(body);
+    }
+}
+
+#[test]
+fn no_executable_tokens_or_hidden_delimiters() {
+    for ann in [
+        "if false { return 10; }",
+        "let injected = 1;",
+        "#[total] fn injected() {}",
+        "ensures { ⊤ } { 0 } fn extra()",
+        "ensures { ok } // {",
+        "ensures { ⊤ /* } */ }",
+        "ensures { ⊤ -- }",
+        "ensures { \"}\" }",
+        "ensures { «}» }",
+        "ensures { let x = 3; }",
+        "ensures { unsafe { *ptr = 1; } }",
+        "ensures { ⊤ } ensures { ⊤ }",
+        "ensures { ⊤ };",
+        "ensures { ⊤ }\n//@ { return 3; }",
+        "ensures { [x) }",
+        "ensures {}",
+        "ensures {\n// not marked\n//@ }",
+        "ensures { a\n//@ }",
+        "ensures { \n//@ ⊤\n//@ }",
+    ] {
+        rejects(&format!("fn f() -> u32\n//@ {ann}\n{{ 1 }}"));
+    }
+    rejects("fn f() {\n//@ prove! { ⊤ }; write();\n}");
+    rejects("fn f() {\n//@ prove! { ⊤ }\n}");
+}

@@ -41,3 +41,13 @@ make run
 | `make run LOG=TRACE` | 启动并输出 TRACE 日志 |
 | `make run TEST=1` | `ch9` 运行用户测试 |
 | `make run GUI=on` | `ch9` 启动图形界面 |
+
+### [标注转换工具 rs2rt](tools/rs2rt/README.md)
+
+在 `main` 分支的仓库根目录执行。导出 MIR 需要 `rattle` 在 `PATH` 中。
+
+```bash
+cargo build --release --manifest-path tools/rs2rt/Cargo.toml
+tools/rs2rt/target/release/rs2rt tools/rs2rt/fixtures/shared --out-dir target/rs2rt/src
+rattle mir --crate-name shared --output target/rs2rt/shared.mir target/rs2rt/src/lib.rt
+```
