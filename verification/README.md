@@ -5,9 +5,9 @@
 | 构建 | 入口 | 平台实现 | 输出 |
 | --- | --- | --- | --- |
 | 部署 | [rust_main](../os/src/main.rs) | [Rv64](../os/src/platform/mod.rs) | Cargo 编译的 RV64 内核，由 RustSBI 和 QEMU 运行 |
-| 验证 | [main.rt](main.rt) | [Model](platform.rt) | Rattle 在 x86-64 Linux 目标模型下检查的程序 MIR |
+| 验证 | [main.rt](main.rt) | [Model](platform/mod.rt) | Rattle 在 x86-64 Linux 目标模型下检查的程序 MIR |
 
-两个入口各启动一次。RV64 从链接符号和编译时 `LOG` 取得参数，设备未停机时进入 `wfi` 等待。验证入口从 [Model::at_boot](platform.rt) 取得平台和参数，调用同一个 `kernel::boot::run`，证明已提交 `0x5555` 后结束。模型只描述请求，不模拟设备停机或等待循环。
+两个入口各启动一次。RV64 从链接符号和编译时 `LOG` 取得参数，设备未停机时进入 `wfi` 等待。验证入口从 [Model::at_boot](platform/mod.rt) 取得平台和参数，调用同一个 `kernel::boot::run`，证明已提交 `0x5555` 后结束。模型只描述请求，不模拟设备停机或等待循环。
 
 ## 在 os 目录运行
 
@@ -30,7 +30,7 @@ make check-bss
 
 ## 提取哪些源码
 
-每种模式下的 `src/` 都包含以下文件。请在源文件中编辑，生成目录会被重建。
+源码中的目录模块使用 `mod.rs` 或 `mod.rt` 作为入口。Rattle 解析 `mod name;` 时读取 `name.rt`，因此构建脚本只在生成目录中将 `name/mod.rt` 映射为 `name.rt`。请直接编辑源码，生成目录会被重建。
 
 | 输入 | 验证目录下的路径 | 内容 |
 | --- | --- | --- |
@@ -39,10 +39,11 @@ make check-bss
 | `os/src/kernel/boot.rs` | `src/kernel/boot.rt` | 启动顺序、问候、五段日志和退出请求 |
 | `os/src/kernel/console.rs` | `src/kernel/console.rt` | 公用打印宏和当前控制台的绑定 |
 | `os/src/kernel/{bss,exit,logging,panic}.rs` | `src/kernel/*.rt` | 清零循环、编码、日志筛选和失败处理 |
-| `verification/{main,platform}.rt` | `src/{main,platform}.rt` | 手写的验证入口和平台模块入口 |
-| `verification/{lang_items,properties}.rt` | `src/{lang_items,properties}.rt` | Rattle 语言项和性质模块入口 |
-| `verification/platform/*.rt` | `src/platform/*.rt` | 内存、控制台和退出设备模型，保留子模块层级 |
-| `verification/properties/*.rt` | `src/properties/*.rt` | 按主题组织的组合性质与系统级性质 |
+| `verification/{main,lang_items}.rt` | `src/{main,lang_items}.rt` | 验证入口和 Rattle 语言项 |
+| `verification/platform/mod.rt` | `src/platform.rt` | 平台模型入口 |
+| `verification/platform/{memory,console,device}.rt` | `src/platform/*.rt` | 内存、控制台和退出设备模型 |
+| `verification/properties/mod.rt` | `src/properties.rt` | 组合性质与系统级性质的模块入口 |
+| `verification/properties/{memory,panic,exit}.rt` | `src/properties/*.rt` | 按主题组织的证明函数 |
 
 `rs2rt` 将独立行 `//@` 替换为等宽空白，检查标注位置及擦除后的 Rust 语法。脚本再次使用 `--check` 核对生成树。RV64 专有的入口汇编、实际链接符号、MMIO、SBI、`core::fmt` 渲染及等待循环保留在部署路径。
 
@@ -56,7 +57,7 @@ make check-bss
 
 ## 平台模型
 
-[platform.rt](platform.rt) 组装 `Model`，将各子模块的状态映射到 HAL 的 Ghost 成员，并把平台调用转发给对应模型。[验证入口](main.rt) 通过 `Model::at_boot` 获得一组初态。模型实例用相对地址 `[0x14000, 0x15000)` 表示一页 BSS，默认关闭日志。入口证明只依赖 `at_boot` 契约给出的有序端点、合法阈值和初始状态。[boot::run](../os/src/kernel/boot.rs) 的证明覆盖所有满足契约的参数，包括空区间和 0 到 5 的全部日志阈值。
+[platform/mod.rt](platform/mod.rt) 组装 `Model`，将各子模块的状态映射到 HAL 的 Ghost 成员，并把平台调用转发给对应模型。[验证入口](main.rt) 通过 `Model::at_boot` 获得一组初态。模型实例用相对地址 `[0x14000, 0x15000)` 表示一页 BSS，默认关闭日志。入口证明只依赖 `at_boot` 契约给出的有序端点、合法阈值和初始状态。[boot::run](../os/src/kernel/boot.rs) 的证明覆盖所有满足契约的参数，包括空区间和 0 到 5 的全部日志阈值。
 
 | 子模块 | 状态和操作 |
 | --- | --- |
@@ -68,7 +69,7 @@ make check-bss
 
 ## 平台契约如何限制控制流
 
-[Platform](../os/src/hal/mod.rs) 的 Ghost 成员只在证明中使用。每个调用者必须满足相应的前置条件。接口约束调用次序，[平台模型](platform.rt) 的每个方法还要证明自己的实现满足后置条件。共享函数对任何满足相应契约和终止条件的实现进行证明。
+[Platform](../os/src/hal/mod.rs) 的 Ghost 成员只在证明中使用。每个调用者必须满足相应的前置条件。接口约束调用次序，[平台模型](platform/mod.rt) 的每个方法还要证明自己的实现满足后置条件。共享函数对任何满足相应契约和终止条件的实现进行证明。
 
 - **清零。** [bss::clear](../os/src/kernel/bss.rs) 接受有序的半开区间。每次写入必须位于当前游标、低于终点且值为零，调用后游标恰好前进一个字节。[循环不变式](proofs/Invariants.antt) 维护游标与偏移量的等式，并以剩余字节数证明终止。对任意给定的地址和旧字节，[cleared](specs/Lib.antt) 描述已经清零的前缀及其余位置的旧值。因此清零函数返回时，区间内为零，区间外不变。此性质限于模型中的清零操作，日志初始化随后可以修改全局变量。
 - **初始化和输出。** 只有清零完成才能初始化日志，只有初始化后才能问候。问候之后，内核通过 [logging::enabled](../os/src/kernel/logging.rs) 按阈值筛选各段。每个输出请求必须符合 [AnTT 规格](specs/Lib.antt)，包括级别、颜色、空格、换行和端点。普通段先打印下界，启动栈先打印栈顶。剩余级别从阈值逐级递减到零。阈值为零时只打印问候。
@@ -77,7 +78,7 @@ make check-bss
 
 ## 组合性质与系统级性质
 
-[properties.rt](properties.rt) 只声明子模块。`theorem` 会检查各模块中的证明函数，正常启动无需调用它们。新增性质时，在 `properties/` 下编写相应的 `.rt` 文件并在模块入口声明，构建脚本会保留目录层级。
+[properties/mod.rt](properties/mod.rt) 只声明子模块。`theorem` 会检查各模块中的证明函数，正常启动无需调用它们。新增性质时，在 `properties/` 下编写相应的 `.rt` 文件并在模块入口声明，构建脚本会保留目录层级。
 
 | 子模块 | 第一章检查的性质 |
 | --- | --- |

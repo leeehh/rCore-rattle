@@ -72,16 +72,21 @@ def generate(tool, source, out):
         cmd = [tool, source / name, "--out-dir", modules]
         subprocess.run(cmd, check=True)
         subprocess.run(cmd + ["--check"], check=True)
-        # The input directory is the converter's crate root and a submodule
-        # of the verification crate, so expose mod.rt as NAME.rt.
-        (modules / "mod.rt").rename(src / f"{name}.rt")
-    for name in ("main.rt", "lang_items.rt", "platform.rt", "properties.rt"):
-        shutil.copyfile(HERE / name, src / name)
-    for folder in ("platform", "properties"):
-        for module in (HERE / folder).rglob("*.rt"):
-            dest = src / module.relative_to(HERE)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(module, dest)
+
+    for module in HERE.rglob("*.rt"):
+        dest = src / module.relative_to(HERE)
+        if dest.exists():
+            raise SystemExit(f"Duplicate module: {dest.relative_to(src)}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(module, dest)
+
+    # Rattle resolves `mod name;` as name.rt. Normalize directory modules
+    # only in the build tree, for both converted Rust and handwritten Rattle.
+    for entry in src.glob("**/*/mod.rt"):
+        dest = entry.parent.with_suffix(".rt")
+        if dest.exists():
+            raise SystemExit(f"Duplicate module: {dest.relative_to(src)}")
+        entry.rename(dest)
     return src / "main.rt"
 
 
