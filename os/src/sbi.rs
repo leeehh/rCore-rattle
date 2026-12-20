@@ -37,8 +37,5 @@ pub fn console_putchar(c: usize) {
 /// use sbi call to shutdown the kernel
 pub fn shutdown() -> ! {
     sbi_call(SBI_SRST, 0, 0, 0);
-    // A failed reset can return here even from the panic handler.
-    loop {
-        core::hint::spin_loop();
-    }
+    panic!("It should shutdown!");
 }
