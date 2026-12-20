@@ -56,12 +56,12 @@ def logic_args(root):
     return args
 
 
-def antt_files(*folders):
+def antt_files(*folders, override=None):
     files = {}
     for folder in folders:
         for path in sorted(folder.rglob("*.antt")):
             name = path.relative_to(folder)
-            if name in files:
+            if name in files and name != override:
                 raise SystemExit(f"Duplicate AnTT module: {name}")
             files[name] = path
     return [arg for name, path in files.items() for arg in ("--antt", f"{name}={path}")]
@@ -129,7 +129,9 @@ class Verification:
         theorem = out / f"{self.name}.theorem"
         typing = out / f"{self.name}.typing"
         step("contracts", contracts, *antt_files(self.chapter / "specs"), main)
-        proofs = antt_files(FRAMEWORK / "proofs", self.chapter / "proofs")
+        # Only the root proof module may replace the framework default.
+        proofs = antt_files(FRAMEWORK / "proofs", self.chapter / "proofs",
+                            override=Path("Lib.antt"))
         step("theorem", theorem, "--contracts", contracts, *proofs, main)
         if rejection:
             return

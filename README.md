@@ -50,7 +50,7 @@ make verify
 
 1. 在 `os/src/kernel/` 中实现内核逻辑，在 `os/src/hal/` 声明平台接口与契约。真实硬件操作放在 `os/src/platform/`。
 2. 在 `verification/main.rt` 中声明 `lang_items` 和共享模块，使用 `verification/platform/mod.rt` 提供的模型调用共享内核。组合性质放入 `verification/properties/`。
-3. 在 `verification/specs/` 编写章节规格，在 `verification/proofs/` 补充循环不变式等证明。各章共用 `Rattle.rcore` 命名空间，框架提供 `proofs/Lib.antt`。
+3. 在 `verification/specs/` 编写章节规格，在 `verification/proofs/` 补充循环不变式等证明。各章共用 `Rattle.rcore` 命名空间。验证优先读取当前章节的 `verification/proofs/Lib.antt`，缺少时使用框架的默认版本。
 4. 参照 `ch1-rattle` 的 `verification/run.py` 设置章节名、提取目录和反例，在 `os/Makefile` 接入验证命令。框架只在生成目录将 `name/mod.rt` 映射到 `name.rt`。
 
 验证目标为 x86-64 Linux 模型。证明覆盖共享代码在平台契约下的行为，包括它向平台提交的请求。入口汇编、链接布局、SBI、MMIO、实际设备行为和 RV64 机器码仍依赖部署环境，用 QEMU 和 GDB 做运行检查。
