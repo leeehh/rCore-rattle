@@ -1,80 +1,26 @@
-# Rust build products and local editor files.
+# Build output and generated kernel files
 target/
-ci-user/
+Cargo.lock
+/os/src/link_app.S
+/os/last-*
+/os/.gdb_history
+/os/virt.out
+/os/vendor/
+!/tools/rs2rt/Cargo.lock
+
+# Independent checkout for chapters 2 through 8
+/user/
+
+# Keep machine-local settings and session data out of Git
+/.*/
+!/.cargo/
+!/.github/
+!/.devcontainer/
+.idea/
+.vscode/
+*.bak
 *.swp
 *.swo
 *~
 __pycache__/
 *.py[cod]
-.idea/
-
-# Distribute course tooling and configuration examples on main.
-!/.course-monitor/
-!/.course-monitor/**
-/.course-monitor/node/
-/.course-monitor/**/__pycache__/
-/.course-monitor/**/*.py[cod]
-!/.devcontainer/
-!/.devcontainer/**
-!/.agents/
-!/.agents/plugins/
-!/.agents/plugins/marketplace.json
-!/.claude-plugin/
-!/.claude-plugin/marketplace.json
-!/.ai/
-!/.ai/.gitignore
-!/.ai/agent-sessions/
-!/.ai/agent-sessions/**
-!/.ai/events/
-!/.ai/events/**
-!/.ai/submissions/
-!/.ai/submissions/**
-/.ai/course-tools/
-/.ai/ide/
-
-# Track shared project settings and examples, keep local archive policies private.
-!/.codex/
-/.codex/*
-!/.codex/config.example.toml
-!/.codex/session-archive.example.json
-!/.claude/
-/.claude/*
-!/.claude/settings.example.json
-!/.claude/session-archive.example.json
-!/.cursor/
-/.cursor/*
-!/.cursor/hooks.example.json
-!/.cursor/session-archive.example.json
-.vscode/
-!/.vscode/
-/.vscode/*
-!/.vscode/settings.json
-!/.vscode/session-archive.example.json
-!/.vscode/copilot-hooks.example.json
-/.github/hooks/rcore-session-archive.json
-
-# Local recording runtime and client configuration.
-/.opencode/session-archive.json
-/.opencode/rcore-hooks/
-/.opencode/plugins/rcore-session-archive.js
-!/.opencode/
-/.opencode/*
-!/.opencode/session-archive.example.json
-
-# >>> course-tool records
-!/.ai/
-!/.ai/.gitignore
-!/.ai/agent-sessions/
-!/.ai/agent-sessions/**
-!/.ai/events/
-!/.ai/events/**
-!/.ai/submissions/
-!/.ai/submissions/**
-# <<< course-tool records
-
-Cargo.lock
-os/src/link_app.S
-os/.gdb_history
-
-# Independent checkout of the user programs for ch2 through ch8.
-/user/
