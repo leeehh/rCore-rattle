@@ -1,0 +1,44 @@
+#![targets("x86_64-linux")]
+
+pub mod shared;
+
+// Only the language items needed by the shared Rust dialect. The checked
+// arithmetic failure path aborts. Its implementation is proved in proofs/.
+// Each #[total] caller must show that the abort is unreachable.
+#[lang = "prelude"]
+pub mod prelude {}
+#[lang = "drop"]
+pub trait Drop { fn drop(&mut self); }
+#[intrinsic = "abort"]
+pub fn abort() -> !;
+
+#[lang = "failed_operator"]
+pub fn failed_operator(reason: u8) -> !
+    ensures { ⊥ }
+    total_if { ⊤ }
+    panics_only_if { ⊤ }
+{
+    abort()
+}
+
+#[total]
+fn main() {
+    use shared::{boot, bss, exit};
+
+    let (actions, status) = boot::plan();
+    prove! { actions ≡ specs.order };
+    let success = exit::exit_word(status);
+    let failure = exit::exit_word(exit::FAILURE);
+    let reset = exit::exit_word(exit::RESET);
+    let ordinary = exit::exit_word(0x10001);
+    prove! { success ≡ 0x5555 × failure ≡ 0x1_3333 × reset ≡ 0x7777 × ordinary ≡ failure };
+
+    let off = boot::enabled(1, 0);
+    let trace = boot::enabled(5, 5);
+    prove! { off ≡ false × trace ≡ true };
+
+    let count = bss::clear_len(4096, 8192);
+    let last = bss::byte_at(4096, 8192, 4095);
+    let empty = bss::clear_len(4096, 4096);
+    prove! { count ≡ 4096 × last ≡ 8191 × empty ≡ 0 };
+}

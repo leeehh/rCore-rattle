@@ -1,20 +1,17 @@
-//! The panic handler
+//! Panic output bypasses the log filter and requests a failing QEMU exit.
 
-use crate::sbi::shutdown;
 use core::panic::PanicInfo;
 
 #[panic_handler]
-/// panic handler
-fn panic(info: &PanicInfo) -> ! {
-    if let Some(location) = info.location() {
-        println!(
+fn panic(info: &PanicInfo<'_>) -> ! {
+    match info.location() {
+        Some(at) => println!(
             "[kernel] Panicked at {}:{} {}",
-            location.file(),
-            location.line(),
+            at.file(),
+            at.line(),
             info.message()
-        );
-    } else {
-        println!("[kernel] Panicked: {}", info.message());
+        ),
+        None => println!("[kernel] Panicked: {}", info.message()),
     }
-    shutdown()
+    crate::board::exit(crate::shared::exit::FAILURE)
 }

@@ -1,33 +1,18 @@
-//! SBI call wrappers
+//! RustSBI legacy console extension.
 
 use core::arch::asm;
 
-const SBI_CONSOLE_PUTCHAR: usize = 1;
-
-/// general sbi call
-#[inline(always)]
-fn sbi_call(which: usize, arg0: usize, arg1: usize, arg2: usize) -> usize {
-    let mut ret;
+pub fn putchar(ch: char) {
+    // Legacy console_putchar takes one argument in a0 and extension ID 1 in a7.
     unsafe {
         asm!(
             "ecall",
-            inlateout("x10") arg0 => ret,
-            in("x11") arg1,
-            in("x12") arg2,
-            in("x16") 0,
-            in("x17") which,
+            inlateout("a0") ch as usize => _,
+            in("a1") 0usize,
+            in("a2") 0usize,
+            in("a6") 0usize,
+            in("a7") 1usize,
+            options(nostack),
         );
     }
-    ret
-}
-
-/// use sbi call to putchar in console (qemu uart handler)
-pub fn console_putchar(c: usize) {
-    sbi_call(SBI_CONSOLE_PUTCHAR, c, 0, 0);
-}
-
-use crate::board::QEMUExit;
-/// use sbi call to shutdown the kernel
-pub fn shutdown() -> ! {
-    crate::board::QEMU_EXIT_HANDLE.exit_failure();
 }

@@ -1,4 +1,4 @@
-# rCore · ch1
+# rCore · ch1-rattle
 
 ## 依赖环境与工具版本
 
@@ -11,6 +11,8 @@
 | cargo-binutils | `0.4.0`（`rust-objcopy`、`rust-objdump`） |
 | QEMU | `11.0.2`（`qemu-system-riscv64`，`virt` 机型） |
 | RustSBI | `0.4.1` Prototyper Jump，仓内已包含 `bootloader/rustsbi-qemu.bin` |
+| 验证宿主 | x86_64 Linux、AVX2、Python 3、tar、Bazelisk、Rattle 及 AnTT 逻辑库 |
+| 标注转换 | 默认从本地 `main` 分支编译 `tools/rs2rt`，也可用 `RS2RT` 指定可执行文件 |
 
 ## 构建与运行
 
@@ -25,3 +27,14 @@ make run
 | --- | --- |
 | `make build` | 仅构建 |
 | `make run LOG=TRACE` | 启动并输出 TRACE 日志 |
+| `make mir` | 快速编译共享模块，生成 `target/verification/preview/ch1.mir` |
+| `make verify` | 跑通证明和 `verdict --mir`，生成 `target/verification/verified/ch1.mir` |
+| `make dual` | 构建 RV64 内核并运行正式验证 |
+| `make check` | 正式验证、三个证明反例、宿主 Rust 测试和 QEMU 测试 |
+
+验证命令默认使用 `PATH` 中的 `rattle` 和与本仓库并列的 `../rattle/rattle`。自定义路径和[验证范围](verification/README.md)见验证目录。
+
+```bash
+cd os
+make dual RATTLE_ROOT=/path/to/rattle/rattle RATTLE=/path/to/rattle/binary
+```

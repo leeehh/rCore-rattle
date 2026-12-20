@@ -1,0 +1,9 @@
+from Rattle.ch1.types use shared-boot-Action as Action
+from RattleGenerated.Prelude use List, [], ◌∷◌
+
+-- Equality of lists fixes both the order and the number of occurrences.
+abbrev pub order : List Action
+order = [
+    Action.ClearBss, Action.InitLog, Action.Greet,
+    Action.Text, Action.Rodata, Action.Data, Action.Stack, Action.Bss
+  ]

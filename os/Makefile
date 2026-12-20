@@ -73,3 +73,16 @@ gdbclient:
 	@riscv64-unknown-elf-gdb -ex 'file $(KERNEL_ELF)' -ex 'set arch riscv:rv64' -ex 'target remote localhost:1234'
 
 .PHONY: build env kernel clean disasm disasm-vim run-inner gdbserver gdbclient
+
+# The verification program uses the same src/shared/*.rs as the RV64 build.
+.PHONY: mir verify dual check
+mir verify:
+	python3 ../verification/run.py $@
+
+dual: build verify
+
+check:
+	python3 ../verification/run.py check
+	rustc --edition=2021 --test ../verification/tests.rs -o target/verification/tests
+	target/verification/tests
+	python3 ../verification/qemu.py
