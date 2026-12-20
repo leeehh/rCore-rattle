@@ -7,7 +7,7 @@ use core::arch::asm;
 const SBI_SET_TIMER: usize = 0;
 const SBI_CONSOLE_PUTCHAR: usize = 1;
 const SBI_CONSOLE_GETCHAR: usize = 2;
-const SBI_SHUTDOWN: usize = 8;
+const SBI_SRST: usize = 0x5352_5354;
 
 /// general sbi call
 #[inline(always)]
@@ -17,7 +17,7 @@ fn sbi_call(which: usize, arg0: usize, arg1: usize, arg2: usize) -> usize {
         asm!(
             "ecall",
             inlateout("x10") arg0 => ret,
-            in("x11") arg1,
+            inlateout("x11") arg1 => _,
             in("x12") arg2,
             in("x16") 0,
             in("x17") which,
@@ -43,6 +43,9 @@ pub fn console_getchar() -> usize {
 
 /// use sbi call to shutdown the kernel
 pub fn shutdown() -> ! {
-    sbi_call(SBI_SHUTDOWN, 0, 0, 0);
-    panic!("It should shutdown!");
+    sbi_call(SBI_SRST, 0, 0, 0);
+    // A failed reset can return here even from the panic handler.
+    loop {
+        core::hint::spin_loop();
+    }
 }
