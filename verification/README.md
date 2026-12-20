@@ -35,9 +35,10 @@ make check-bss
 | 输入 | 验证目录下的路径 | 内容 |
 | --- | --- | --- |
 | `os/src/hal/mod.rs` | `src/hal.rt` | 平台接口、Ghost 观察量和调用契约 |
-| `os/src/kernel/mod.rs` | `src/kernel.rt` | 内核模块声明、启动问候和五段日志 |
+| `os/src/kernel/mod.rs` | `src/kernel.rt` | 内核模块声明 |
+| `os/src/kernel/boot.rs` | `src/kernel/boot.rt` | 启动顺序、问候、五段日志和退出请求 |
 | `os/src/kernel/console.rs` | `src/kernel/console.rt` | 公用打印宏和当前控制台的绑定 |
-| `os/src/kernel/{boot,bss,exit,logging,panic}.rs` | `src/kernel/*.rt` | 实际控制流、清零循环、编码、日志筛选和失败处理 |
+| `os/src/kernel/{bss,exit,logging,panic}.rs` | `src/kernel/*.rt` | 清零循环、编码、日志筛选和失败处理 |
 | `verification/{main,platform}.rt` | `src/{main,platform}.rt` | 手写的验证入口和平台模块入口 |
 | `verification/{lang_items,properties}.rt` | `src/{lang_items,properties}.rt` | Rattle 语言项和性质模块入口 |
 | `verification/platform/*.rt` | `src/platform/*.rt` | 内存、控制台和退出设备模型，保留子模块层级 |
@@ -49,7 +50,7 @@ make check-bss
 
 [kernel/console.rs](../os/src/kernel/console.rs) 定义 `print!` 和 `println!`。`rs2rt` 随整个 `kernel/` 将它转换为 `kernel/console.rt`，Rust 和 Rattle 分别展开宏。验证构建只从 `os/src/` 读取 `kernel/` 和 `hal/`。平台模型由 `verification/platform/` 独立提供。
 
-[print_boot_info](../os/src/kernel/mod.rs) 在 `with_console!(port, { ... })` 中直接调用 `println!("[kernel] Hello, world!")` 和五条带地址的 `println!`。这个作用域把输出交给当前的 `port.print`，让验证模型能检查调用顺序。RV64 的 panic 路径可以直接使用全局输出，不依赖日志初始化。
+[boot::run](../os/src/kernel/boot.rs) 在 `with_console!(port, { ... })` 中直接调用 `println!("[kernel] Hello, world!")` 和五条带地址的 `println!`。这个作用域把输出交给当前的 `port.print`，让验证模型能检查调用顺序。RV64 的 panic 路径可以直接使用全局输出，不依赖日志初始化。
 
 部署时，Rust 的 `format_args!` 产生 `core::fmt::Arguments`，[SBI 控制台](../os/src/platform/sbi.rs) 格式化后逐字符输出。验证时，[console.rt](platform/console.rt) 将 `format_args!` 建模为格式串和实参，支持本章使用的无参数和两个 `u64` 参数两种形式。Rattle 检查格式串的字节、参数个数和地址顺序。实际十六进制渲染和设备输出由宿主测试及 QEMU 回归检查。
 
@@ -92,7 +93,7 @@ make check-bss
 
 ## 回归与证明边界
 
-- [反例检查](run.py) 在临时副本中改变实现，保留契约和证明。19 项改动覆盖退出编码、内存写入、初始化次序、问候、日志格式、地址选择、阈值和 panic。每项都要求 `contracts` 成功且 `theorem` 在指定目标失败。6 项输出改动还要在同一份修改过的源码上运行宿主 `normal_boot` 测试，重现输出不匹配。其余 13 项要求证明器给出具体反例。
+- [反例检查](run.py) 在临时副本中改变实现，保留契约和证明。19 项改动覆盖退出编码、内存写入、初始化次序、问候、日志格式、地址选择、阈值和 panic。每项都要求 `contracts` 成功且 `theorem` 在指定目标失败。11 项 `boot::run` 改动还要在同一份修改过的源码上运行宿主 `normal_boot` 测试，重现 BSS 未清零或启动事件序列不匹配。其余 8 项要求证明器给出具体反例。
 - [宿主测试](tests.rs) 记录逐字节操作及所有平台请求，检查初始化前的公用宏、空区间、极值、完整输出和退出状态。[QEMU 测试](qemu.py) 从当次 ELF 读取符号，检查五种日志级别、未知值和关闭日志。正常路径只向 `0x100000` 发出一次 32 位 `0x5555` 写入。临时副本在问候处触发真实 panic，预期输出位置和消息，写入 `0x13333`，进程退出码为 1。
 - [GDB 检查](bss_gdb.py) 在进入 `rust_main` 时检查栈顶并预填非零 BSS，在首个写入后记录下界前的 64 字节，在 `log::set_logger` 入口确认整个区间清零且两侧哨兵未变。所用 GDB 须支持 Python，默认命令为 `gdb-multiarch`，可用 `GDB` 覆盖。
 

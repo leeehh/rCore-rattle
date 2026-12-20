@@ -72,7 +72,10 @@ impl Recorder {
         let (first, rest) = self.memory.split_first().unwrap();
         let (last, body) = rest.split_last().unwrap();
         assert_eq!((*first, *last), (0xa5, 0xa5));
-        assert!(body.iter().all(|&b| b == 0));
+        assert!(
+            body.iter().all(|&b| b == 0),
+            "BSS still contains nonzero bytes"
+        );
     }
 }
 

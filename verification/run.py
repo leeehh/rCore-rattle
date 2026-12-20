@@ -90,8 +90,8 @@ def antt_files(folder):
             for arg in ("--antt", f"{path.relative_to(folder)}={path}")]
 
 
-def check_output_mismatch(out):
-    # The solver does not print concrete witnesses for the string/list goals.
+def check_boot_mismatch(out, goal):
+    # With string arguments in boot::run the solver can omit concrete witnesses.
     # Reproduce the failure with rustc on the same changed kernel and macros.
     tests = out / "verification/tests.rs"
     tests.parent.mkdir()
@@ -99,11 +99,13 @@ def check_output_mismatch(out):
     binary = out / "tests"
     subprocess.run(["rustc", "--edition=2021", "--test", tests, "-o", binary], check=True)
     result = subprocess.run([binary, "--exact", "normal_boot"], capture_output=True, text=True)
-    if result.returncode != 101 or "failed: ceiling=" not in result.stdout:
-        raise SystemExit(f"Expected different boot output\n{result.stdout}{result.stderr}")
+    expected = ("BSS still contains nonzero bytes" if goal == "init_log-requires-clause-cleared"
+                else "failed: ceiling=")
+    if result.returncode != 101 or expected not in result.stdout:
+        raise SystemExit(f"Expected a boot mismatch for {goal}\n{result.stdout}{result.stderr}")
 
 
-def compile_program(tool, source, out, logic, rejection=None, output_case=False):
+def compile_program(tool, source, out, logic, rejection=None, boot_case=False):
     main = generate(tool, source, out)
     common = ["--crate-name", CRATE, "--library-crates", CRATE]
     mir = out / "ch1.mir"
@@ -120,10 +122,10 @@ def compile_program(tool, source, out, logic, rejection=None, output_case=False)
             details = result.stderr.partition(f"goal {rejection},")[2].split("    goal ", 1)[0]
             if result.returncode != 1 or not details:
                 raise SystemExit(f"Expected a failed goal for {rejection}\n{result.stderr}")
-            if output_case:
-                if "error: `kernel-print_boot_info` has goals" not in result.stderr:
-                    raise SystemExit(f"Expected a console proof error\n{result.stderr}")
-                check_output_mismatch(out)
+            if boot_case:
+                if "error: `kernel-boot-run` has goals" not in result.stderr:
+                    raise SystemExit(f"Expected a boot proof error\n{result.stderr}")
+                check_boot_mismatch(out, rejection)
             elif "The hypotheses hold, and the goal fails" not in details:
                 raise SystemExit(f"Expected a counterexample for {rejection}\n{result.stderr}")
             print(f"Rejected as expected: {rejection}")
@@ -159,16 +161,15 @@ def check_mutations(tool, logic):
         ("boot.rs", clear, "", "init_log-requires-clause-cleared"),
         ("boot.rs", clear + "\n    " + init, init + "\n    " + clear,
          "init_log-requires-clause-cleared"),
-        ("boot.rs", "super::print_boot_info(port, ceiling);", "",
-         "request_exit-requires-clause-complete"),
-        ("mod.rs", 'println!("[kernel] Hello, world!");', "",
+        ("boot.rs", init, init + " " + exit_ok, "request_exit-requires-clause-complete"),
+        ("boot.rs", 'println!("[kernel] Hello, world!");', "",
          "layout-layout-requires-clause-initialized"),
-        ("mod.rs", "Hello, world!", "Hello, Rust!", "console_out!print-requires-clause-message"),
-        ("mod.rs", "90m[TRACE]", "32m[TRACE]", "console_out!print-then-enabled-requires-clause-message"),
-        ("mod.rs", "layout.text.0", "layout.data.0", "console_out!print-then-enabled-requires-clause-first"),
-        ("mod.rs", "layout.stack.1, layout.stack.0", "layout.stack.0, layout.stack.1",
+        ("boot.rs", "Hello, world!", "Hello, Rust!", "console_out!print-requires-clause-message"),
+        ("boot.rs", "90m[TRACE]", "32m[TRACE]", "console_out!print-then-enabled-requires-clause-message"),
+        ("boot.rs", "layout.text.0", "layout.data.0", "console_out!print-then-enabled-requires-clause-first"),
+        ("boot.rs", "layout.stack.1, layout.stack.0", "layout.stack.0, layout.stack.1",
          "console_out!print-then-enabled-4-requires-clause-first"),
-        ("mod.rs", "enabled(1, ceiling)", "enabled(2, ceiling)", "returns-clause-complete"),
+        ("boot.rs", "enabled(1, ceiling)", "enabled(2, ceiling)", "request_exit-requires-clause-drained"),
         ("boot.rs", exit_ok, "", "returns-clause-sent"),
         ("boot.rs", exit_ok, exit_ok + " " + exit_ok, "request_exit-2-requires-clause-complete"),
         ("panic.rs", "port.report_panic();", "", "request_exit-requires-clause-complete"),
@@ -184,7 +185,7 @@ def check_mutations(tool, logic):
             if text.count(original) != 1:
                 raise SystemExit(f"Update the test mutation for {file}")
             path.write_text(text.replace(original, changed))
-            compile_program(tool, source, Path(tmp), logic, goal, output_case=file == "mod.rs")
+            compile_program(tool, source, Path(tmp), logic, goal, boot_case=file == "boot.rs")
 
 
 def main():

@@ -84,14 +84,14 @@ def check_panic():
         shutil.copytree(OS / "src", kernel / "src")
         for file in ("Cargo.toml", "Cargo.lock", "Makefile"):
             shutil.copyfile(OS / file, kernel / file)
-        boot_source = kernel / "src/kernel/mod.rs"
+        boot_source = kernel / "src/kernel/boot.rs"
         source = boot_source.read_text()
         greeting = 'println!("[kernel] Hello, world!");'
         if source.count(greeting) != 1:
             raise SystemExit("Expected exactly one kernel greeting for panic injection")
         # Keep the rest of the kernel reachable under deny(warnings).
         fault = 'if core::hint::black_box(true) { panic!("injected panic"); }'
-        boot_source.write_text(source.replace(greeting, fault + "\n    " + greeting))
+        boot_source.write_text(source.replace(greeting, fault + "\n        " + greeting))
         subprocess.run(["make", "--quiet", IMAGE], cwd=kernel, check=True)
         result, output, writes = boot(kernel / IMAGE)
         if (result.returncode != 1 or writes != [("0x13333", "4")]
