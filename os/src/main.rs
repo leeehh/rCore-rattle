@@ -1,98 +1,32 @@
-//! The main module and entrypoint
-//!
-//! Various facilities of the kernels are implemented as submodules. The most
-//! important ones are:
-//!
-//! - [`trap`]: Handles all cases of switching from userspace to the kernel
-//! - [`syscall`]: System call handling and implementation
-//!
-//! The operating system also starts in this module. Kernel code starts
-//! executing from `entry.asm`, after which [`rust_main()`] is called to
-//! initialize various pieces of functionality. (See its source code for
-//! details.)
-//!
-//! We then call [`batch::run_next_app()`] and for the first time go to
-//! userspace.
-
-#![deny(missing_docs)]
-#![deny(warnings)]
+//! Chapter 2 entry on a single RV64 hart.
 #![no_std]
 #![no_main]
+#![feature(never_type)]
+#![deny(missing_docs, warnings)]
+
+use core::fmt::Arguments;
+use platform::print as print_global;
+
+// The real board never returns from an exit request.
+type Exit = !;
+
+mod hal;
 #[macro_use]
-extern crate log;
+mod kernel;
+mod platform;
 
-use core::arch::global_asm;
-#[path = "boards/qemu.rs"]
-mod board;
-use log::*;
-#[macro_use]
-mod console;
-pub mod batch;
-pub mod lang_items;
-pub mod logging;
-pub mod sbi;
-pub mod sync;
-pub mod syscall;
-pub mod trap;
+core::arch::global_asm!(include_str!("entry.asm"));
+core::arch::global_asm!(include_str!("link_app.S"));
 
-global_asm!(include_str!("entry.asm"));
-global_asm!(include_str!("link_app.S"));
-
-/// clear BSS segment
-fn clear_bss() {
-    extern "C" {
-        fn sbss();
-        fn ebss();
-    }
-    unsafe {
-        core::slice::from_raw_parts_mut(
-            sbss as *mut u8,
-            ebss as *const () as usize - sbss as *const () as usize,
-        )
-        .fill(0);
-    }
-}
-
-/// the rust entry-point of os
+/// Enter the kernel on the boot stack.
+///
+/// # Safety
+/// The assembly entry must call this exactly once, with exclusive access to
+/// the BSS and no live globals in it.
 #[no_mangle]
-pub fn rust_main() -> ! {
-    extern "C" {
-        fn stext(); // begin addr of text segment
-        fn etext(); // end addr of text segment
-        fn srodata(); // start addr of Read-Only data segment
-        fn erodata(); // end addr of Read-Only data ssegment
-        fn sdata(); // start addr of data segment
-        fn edata(); // end addr of data segment
-        fn sbss(); // start addr of BSS segment
-        fn ebss(); // end addr of BSS segment
-        fn boot_stack_lower_bound(); // stack lower bound
-        fn boot_stack_top(); // stack top
-    }
-    clear_bss();
-    logging::init();
-    println!("[kernel] Hello, world!");
-    trace!(
-        "[kernel] .text [{:#x}, {:#x})",
-        stext as *const () as usize,
-        etext as *const () as usize
-    );
-    debug!(
-        "[kernel] .rodata [{:#x}, {:#x})",
-        srodata as *const () as usize, erodata as *const () as usize
-    );
-    info!(
-        "[kernel] .data [{:#x}, {:#x})",
-        sdata as *const () as usize, edata as *const () as usize
-    );
-    warn!(
-        "[kernel] boot_stack top=bottom={:#x}, lower_bound={:#x}",
-        boot_stack_top as *const () as usize, boot_stack_lower_bound as *const () as usize
-    );
-    error!(
-        "[kernel] .bss [{:#x}, {:#x})",
-        sbss as *const () as usize, ebss as *const () as usize
-    );
-    trap::init();
-    batch::init();
-    batch::run_next_app();
+pub unsafe extern "C" fn rust_main() -> ! {
+    // SAFETY: the boot hart has the exclusive access required above.
+    let (mut port, start, end) = unsafe { platform::Rv64::at_boot() };
+    let batch = kernel::boot::run(&mut port, start, end, platform::ceiling());
+    platform::batch::start(batch)
 }

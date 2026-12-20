@@ -1,0 +1,62 @@
+//! C2.3 and C2.4 at the boundary between saved user state and console requests.
+
+use crate::kernel::trap::{self, TrapContext};
+use crate::platform::syscall::Syscalls;
+
+// A normal return advances by exactly one instruction. All other words
+// except a0, including sstatus and sp, agree with the incoming frame.
+#[total]
+pub fn write(cx: &mut TrapContext) -> Syscalls
+    requires pc { cx.old.sepc + 4 < 2 ^ 64 }
+    requires stdout { cx.old.a7 ≡ 64 × cx.old.a0 ≡ 1 }
+    ensures resume { cx.new ≡ record cx.old { sepc = cx.old.sepc + 4; a0 = cx.old.a2; } }
+    ensures request { result.phase ≡ 2 × result.address ≡ cx.old.a1 × result.len ≡ cx.old.a2 }
+    // At any offset, the requested bytes are exactly those of the original
+    // user range in any readable memory snapshot. This models the request,
+    // assuming that UTF-8 decoding succeeds on the actual board.
+    ensures bytes {
+        (read : ℕ → ℕ) (i : ℕ) →
+            cond (eqb result.phase 2 && ltb i result.len) (Some (read (result.address + i))) None
+          ≡ cond (ltb i cx.old.a2) (Some (read (cx.old.a1 + i))) None
+    }
+{
+    let mut port = Syscalls::new();
+    let action = trap::handle(&mut port, cx, 8);
+    prove! { action ≡ 0 };
+    port
+}
+
+// No other ECALL can return to the old user frame. A bad fd reaches the
+// trace but no user access. An unknown number does not even issue a trace.
+#[total]
+pub fn nonreturning(cx: &mut TrapContext) -> u8
+    requires pc { cx.old.sepc + 4 < 2 ^ 64 }
+    requires other { cx.old.a7 ≡ 64 → cx.old.a0 ≢ 1 }
+    ensures retire { cx.old.a7 ≡ 93 → result ≡ 1 }
+    ensures rejected { cx.old.a7 ≢ 93 → 5 ≤ result }
+    ensures unchanged { cx.new ≡ record cx.old { sepc = cx.old.sepc + 4; } }
+{
+    let id = cx.a7;
+    let raw = cx.a0;
+    let mut port = Syscalls::new();
+    let action = trap::handle(&mut port, cx, 8);
+    prove! { id ≡ 93 → port.phase ≡ 3 × port.code ≡ specs.exit_code raw };
+    prove! { id ≡ 64 → action ≡ 6 × port.phase ≡ 1 };
+    prove! { id ≢ 93 → id ≢ 64 → action ≡ 5 × port.phase ≡ 0 };
+    action
+}
+
+// Includes interrupts with a low cause code equal to a supported exception.
+#[total]
+pub fn exception(cx: &mut TrapContext, cause: u64) -> u8
+    requires { cause ≢ 8 }
+    ensures frame { cx.new ≡ cx.old }
+    ensures store { (cause ≡ 7 ⊎ cause ≡ 15) → result ≡ 2 }
+    ensures illegal { cause ≡ 2 → result ≡ 3 }
+    ensures fatal { cause ≢ 7 → cause ≢ 15 → cause ≢ 2 → result ≡ 4 }
+{
+    let mut port = Syscalls::new();
+    let action = trap::handle(&mut port, cx, cause);
+    prove! { port.phase ≡ 0 };
+    action
+}

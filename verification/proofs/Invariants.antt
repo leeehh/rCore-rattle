@@ -1,0 +1,48 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.rcore.crate.given use kernel-bss-clear-given, kernel-loader-load-given
+from std.Bool use false
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
+from std.Path use ◌≡◌
+from Rattle.rcore.specs use cold, cleared, loaded
+
+abbrev pub kernel-bss-clear {𝓁} : (generics : _) → kernel-bss-clear-given {𝓁, _} generics
+kernel-bss-clear generics = record {
+  loop-offset = λ now.
+      (now.offset ≤ now.count)
+      × (generics.P-Platform.watch now.port.old ≡ generics.P-Platform.watch now.args.port.old)
+      × (generics.P-Platform.byte now.port.old ≡ cleared now.start (now.start + now.offset)
+           (generics.P-Platform.watch now.args.port.old) (generics.P-Platform.byte now.args.port.old))
+      × (generics.P-Platform.phase now.port.old ≡ cold)
+      × (generics.P-Platform.pending now.port.old ≡ generics.P-Platform.pending now.args.port.old)
+      × (now.start + now.count ≡ now.end)
+      × (generics.P-Platform.next now.port.old ≡ now.start + now.offset)
+      × (generics.P-Platform.limit now.port.old ≡ now.end);
+  loop-offset-measure = λ now. now.count - now.offset;
+}
+
+abbrev pub kernel-loader-load {𝓁} : (g : _) → kernel-loader-load-given {𝓁, _} g
+kernel-loader-load g = record {
+  loop-zero = λ now.
+      (now.zero ≤ 0x20000)
+      × (g.P-Window.watch now.port.old ≡ g.P-Window.watch now.args.port.old)
+      × (g.P-Window.source now.port.old ≡ g.P-Window.source now.args.port.old)
+      × (g.P-Window.byte now.port.old ≡ cleared 0x80400000 (0x80400000 + now.zero)
+           (g.P-Window.watch now.args.port.old) (g.P-Window.byte now.args.port.old))
+      × (g.P-Window.size now.port.old ≡ now.len)
+      × (g.P-Window.cleared now.port.old ≡ now.zero)
+      × (g.P-Window.copied now.port.old ≡ 0)
+      × (g.P-Window.fenced now.port.old ≡ false);
+  loop-zero-measure = λ now. 0x20000 - now.zero;
+  loop-offset = λ now.
+      (now.offset ≤ now.len)
+      × (g.P-Window.watch now.port.old ≡ g.P-Window.watch now.args.port.old)
+      × (g.P-Window.source now.port.old ≡ g.P-Window.source now.args.port.old)
+      × (g.P-Window.byte now.port.old ≡ loaded now.offset
+           (g.P-Window.watch now.args.port.old) (g.P-Window.source now.args.port.old) (g.P-Window.byte now.args.port.old))
+      × (g.P-Window.size now.port.old ≡ now.len)
+      × (g.P-Window.cleared now.port.old ≡ 0x20000)
+      × (g.P-Window.copied now.port.old ≡ now.offset)
+      × (g.P-Window.fenced now.port.old ≡ false);
+  loop-offset-measure = λ now. now.len - now.offset;
+}

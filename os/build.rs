@@ -1,58 +1,68 @@
-//! Building applications linker
+//! Link the user binaries in name order, preceded by the batch loader's table.
 
 use std::fs::{read_dir, File};
 use std::io::{Result, Write};
 
-fn main() {
+const TARGET_PATH: &str = "../user/build/bin/";
+const MAX_APP_NUM: usize = 16;
+const APP_SIZE_LIMIT: u64 = 0x20000;
+
+fn main() -> Result<()> {
     println!("cargo:rerun-if-changed=../user/src/");
-    println!("cargo:rerun-if-changed={}", TARGET_PATH);
-    insert_app_data().unwrap();
-}
+    println!("cargo:rerun-if-changed={TARGET_PATH}");
 
-static TARGET_PATH: &str = "../user/build/bin/";
+    let mut apps = Vec::new();
+    for entry in read_dir(TARGET_PATH)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "bin") {
+            let size = entry.metadata()?.len();
+            assert!(
+                (1..=APP_SIZE_LIMIT).contains(&size),
+                "{} has invalid size {size}",
+                path.display()
+            );
+            apps.push(path);
+        }
+    }
+    assert!(apps.len() <= MAX_APP_NUM, "too many applications");
+    apps.sort_by(|a, b| a.file_stem().cmp(&b.file_stem()));
 
-/// get app data and build linker
-fn insert_app_data() -> Result<()> {
-    let mut f = File::create("src/link_app.S").unwrap();
-    let mut apps: Vec<_> = read_dir("../user/build/bin/")
-        .unwrap()
-        .into_iter()
-        .map(|dir_entry| {
-            let mut name_with_ext = dir_entry.unwrap().file_name().into_string().unwrap();
-            name_with_ext.drain(name_with_ext.find('.').unwrap()..name_with_ext.len());
-            name_with_ext
-        })
-        .collect();
-    apps.sort();
-
+    let mut f = File::create("src/link_app.S")?;
     writeln!(
         f,
-        r#"
+        r#"    .section .data
     .align 3
-    .section .data
     .global _num_app
 _num_app:
     .quad {}"#,
         apps.len()
     )?;
 
+    // Always emit n+1 boundaries, including a sentinel for an empty batch.
     for i in 0..apps.len() {
-        writeln!(f, r#"    .quad app_{}_start"#, i)?;
+        writeln!(f, "    .quad app_{i}_start")?;
     }
-    writeln!(f, r#"    .quad app_{}_end"#, apps.len() - 1)?;
+    match apps.len().checked_sub(1) {
+        Some(last) => writeln!(f, "    .quad app_{last}_end")?,
+        None => writeln!(f, "    .quad 0")?,
+    }
 
-    for (idx, app) in apps.iter().enumerate() {
-        println!("app_{}: {}", idx, app);
+    // Give the linker table the exact extent of the Rust extern static.
+    if apps.len() < MAX_APP_NUM {
+        writeln!(f, "    .zero {}", (MAX_APP_NUM - apps.len()) * 8)?;
+    }
+
+    for (index, app) in apps.iter().enumerate() {
         writeln!(
             f,
             r#"
-    .section .data
-    .global app_{0}_start
-    .global app_{0}_end
-app_{0}_start:
-    .incbin "{2}{1}.bin"
-app_{0}_end:"#,
-            idx, app, TARGET_PATH
+    .global app_{index}_start
+    .global app_{index}_end
+app_{index}_start:
+    .incbin "{}"
+app_{index}_end:"#,
+            app.display()
         )?;
     }
     Ok(())

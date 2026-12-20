@@ -1,0 +1,32 @@
+//! Memory and fence state at the handover to a new application.
+
+use crate::{kernel::loader::load, platform::loader::Window};
+
+#[total]
+pub fn loaded_image(len: u64, address: u64, old: u8, source: u8)
+    requires fits { len ≤ 0x20000 }
+{
+    let mut window = Window::new(len, address, old, source);
+    load(&mut window, len);
+    prove! { 0x80400000 ≤ address → address < 0x80400000 + len → window.value ≡ source };
+    prove! { 0x80400000 + len ≤ address → address < 0x80420000 → window.value ≡ 0 };
+    prove! { address < 0x80400000 → window.value ≡ old };
+    prove! { 0x80420000 ≤ address → window.value ≡ old };
+    prove! { window.cleared ≡ 0x20000 × window.copied ≡ len × window.fenced ≡ true };
+}
+
+// Pick any byte that belonged to the previous image but lies beyond the
+// replacement. Feed the observed memory directly into the next load.
+#[total]
+pub fn shorter_image(long: u64, short: u64, offset: u64, previous: u8, source: u8)
+    requires fits { long ≤ 0x20000 }
+    requires tail { short ≤ offset × offset < long }
+{
+    let address = 0x80400000u64 + offset;
+    let mut first = Window::new(long, address, 0, previous);
+    load(&mut first, long);
+    prove! { first.value ≡ previous };
+    let mut next = Window::new(short, address, first.value, source);
+    load(&mut next, short);
+    prove! { next.value ≡ 0 };
+}

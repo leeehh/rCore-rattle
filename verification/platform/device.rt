@@ -1,0 +1,19 @@
+//! A single command submitted to the QEMU test register.
+
+#[derive(Drop)]
+pub struct ExitDevice {
+    pub sent: bool,
+    pub command: u32,
+}
+
+impl ExitDevice {
+    #[total]
+    pub fn submit(&mut self, command: u32)
+        requires idle { self.old.sent ≡ false }
+        ensures sent { self.new.sent ≡ true }
+        ensures command { self.new.command ≡ command }
+    {
+        self.command = command;
+        self.sent = true;
+    }
+}

@@ -1,0 +1,20 @@
+#![targets("x86_64-linux")]
+
+#[macro_use]
+mod platform;
+use platform::console::Arguments;
+
+// Return after submitting the command so proofs can inspect the device.
+type Exit = ();
+
+pub mod hal;
+pub mod kernel;
+pub mod lang_items;
+mod properties;
+
+#[total]
+fn main() {
+    let (mut port, start, end, ceiling) = platform::Model::at_boot();
+    let batch = kernel::boot::run(&mut port, start, end, ceiling);
+    platform::batch::start(batch);
+}

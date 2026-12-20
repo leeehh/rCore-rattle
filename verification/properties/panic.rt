@@ -1,0 +1,8 @@
+use crate::{kernel, platform::Model};
+
+#[total]
+pub fn failure_exit() {
+    let mut fault = Model::new(0, 0, 0, 0, 0);
+    kernel::panic::fail(&mut fault);
+    prove! { fault.device.sent ≡ true × fault.device.command ≡ 0x1_3333 };
+}

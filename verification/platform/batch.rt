@@ -1,0 +1,75 @@
+//! The observable effects of one launch and one final MMIO command.
+use crate::hal::batch::Launcher;
+use crate::kernel::batch::{prepare, Batch};
+use super::loader::Window;
+use super::device::ExitDevice;
+
+#[derive(Drop)]
+pub struct Machine {
+    pub total: u64,
+    pub loads: u64,
+    pub last: u64,
+    pub len: u64,
+    pub stack: u64,
+    pub pc: u64,
+    pub sp: u64,
+    pub synced: bool,
+    ghost fits: { len ≤ 0x20000 },
+    pub device: ExitDevice,
+}
+
+impl Machine {
+    #[total]
+    pub fn new(total: u64, len: u64, stack: u64) -> Machine
+        requires { len ≤ 0x20000 }
+        ensures slot { result.len ≡ len × result.stack ≡ stack }
+        ensures table { result.total ≡ total × result.loads ≡ 0 }
+        ensures idle { result.device.sent ≡ false }
+    {
+        Machine {
+            total, loads: 0, last: 0, len, stack, pc: 0, sp: 0, synced: false,
+            device: ExitDevice { sent: false, command: 0 },
+        }
+    }
+}
+
+impl Launcher for Machine {
+    ghost count = { λ p. p.total };
+    ghost loads = { λ p. p.loads };
+    ghost last = { λ p. p.last };
+    ghost synced = { λ p. p.synced };
+    ghost pc = { λ p. p.pc };
+    ghost sp = { λ p. p.sp };
+    ghost stack = { λ p. p.stack };
+    ghost sent = { λ p. p.device.sent };
+    ghost command = { λ p. p.device.command };
+
+    #[total]
+    fn install(&mut self, id: u64) {
+        // Project the boot handoff onto PC, SP and the instruction fence.
+        // properties::loader proves the full memory relation for arbitrary bytes.
+        let mut window = Window::new(self.len, 0x80400000, 0, 0);
+        let frame = prepare(&mut window, self.len, self.stack, 0x100);
+        self.pc = frame.sepc;
+        self.sp = frame.sp;
+        self.synced = window.fenced;
+        self.last = id;
+        self.loads += 1;
+    }
+
+    #[total]
+    fn complete(&mut self, word: u32) {
+        self.device.submit(word);
+    }
+}
+
+#[total]
+pub fn start(mut batch: Batch)
+    requires { specs.Initial batch }
+{
+    let mut port = Machine::new(batch.total, 4096, 0x80300000);
+    let launch = batch.dispatch(&mut port);
+    prove! { launch ≡ true → batch.phase ≡ specs.running × port.last ≡ 0 };
+    prove! { launch ≡ true → port.pc ≡ 0x80400000 × port.sp ≡ 0x80300000 × port.synced ≡ true };
+    prove! { launch ≡ false → batch.total ≡ 0 × port.device.command ≡ 0x5555 };
+}

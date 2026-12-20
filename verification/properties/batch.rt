@@ -1,0 +1,59 @@
+//! Cross-component properties, separate from the ordinary boot entry.
+use crate::kernel::{batch::Batch, trap::TrapContext};
+use crate::platform::{batch::Machine, syscall::Syscalls};
+
+// First handoff for every permitted table size, including empty and full.
+#[total]
+pub fn first(total: u64, len: u64, stack: u64)
+    requires { total ≤ 16 × len ≤ 0x20000 }
+{
+    let mut batch = Batch::new(total);
+    let mut port = Machine::new(total, len, stack);
+    batch.dispatch(&mut port);
+    prove! { total ≡ 0 → batch.phase ≡ specs.complete × port.loads ≡ 0 × port.device.command ≡ 0x5555 };
+    prove! { 0 < total → batch.phase ≡ specs.running × port.loads ≡ 1 × port.last ≡ 0 };
+    prove! { 0 < total → port.pc ≡ 0x80400000 × port.sp ≡ stack × port.synced ≡ true };
+}
+
+// A store fault retires app 0. App 1 writes and exits. The second ECALL
+// uses the frame returned by the first, with fresh user-supplied arguments.
+#[total]
+pub fn two_apps() {
+    let mut batch = Batch::new(2);
+    let mut port = Machine::new(2, 32, 0x80300000);
+    batch.dispatch(&mut port);
+    let mut cx = TrapContext::app_init_context(port.pc, port.sp, 0);
+    let mut fault = Syscalls::new();
+    batch.on_trap(&mut fault, &mut cx, 7);
+    prove! { batch.phase ≡ specs.waiting × batch.next ≡ 1 };
+    batch.dispatch(&mut port);
+    prove! { port.last ≡ 1 × port.loads ≡ 2 × port.device.sent ≡ false };
+    let mut user = TrapContext::app_init_context(port.pc, port.sp, 0);
+    user.a7 = 64;
+    user.a0 = 1;
+    user.a1 = 0x80400010;
+    user.a2 = 9;
+    let mut write = Syscalls::new();
+    batch.on_trap(&mut write, &mut user, 8);
+    prove! { batch.phase ≡ specs.running × batch.next ≡ 2 × user.a0 ≡ 9 × user.sepc ≡ 0x80400004 };
+    user.a7 = 93;
+    user.a0 = 0;
+    let mut exit = Syscalls::new();
+    batch.on_trap(&mut exit, &mut user, 8);
+    prove! { batch.phase ≡ specs.waiting × batch.next ≡ 2 };
+    batch.dispatch(&mut port);
+    prove! { batch.phase ≡ specs.complete × port.loads ≡ 2 × port.device.sent ≡ true × port.device.command ≡ 0x5555 };
+}
+
+// A rejected syscall cannot lead to another dispatch or a successful return.
+#[total]
+pub fn unsupported(batch: &mut Batch, cx: &mut TrapContext)
+    requires active { specs.Valid batch.old × batch.old.phase ≡ specs.running }
+    requires pc { cx.old.sepc + 4 < 2 ^ 64 }
+    requires unknown { cx.old.a7 ≢ 64 × cx.old.a7 ≢ 93 }
+    ensures stopped { batch.new.phase ≡ specs.failed × batch.new.next ≡ batch.old.next }
+{
+    let mut port = Syscalls::new();
+    batch.on_trap(&mut port, cx, 8);
+    prove! { port.phase ≡ 0 };
+}

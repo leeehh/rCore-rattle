@@ -1,0 +1,69 @@
+//! Project the destination and immutable source onto one arbitrary address.
+
+use crate::kernel::loader::APP_BASE;
+
+#[derive(Drop)]
+pub struct Window {
+    pub address: u64,
+    pub value: u8,
+    pub source: u8,
+    pub len: u64,
+    pub cleared: u64,
+    pub copied: u64,
+    pub fenced: bool,
+}
+
+impl Window {
+    #[total]
+    pub fn new(len: u64, address: u64, old: u8, source: u8) -> Window
+        ensures observer { result.address ≡ address × result.value ≡ old }
+        ensures image { result.source ≡ source × result.len ≡ len }
+        ensures fresh { result.cleared ≡ 0 × result.copied ≡ 0 × result.fenced ≡ false }
+    {
+        Window {
+            address, value: old, source, len,
+            cleared: 0, copied: 0, fenced: false,
+        }
+    }
+}
+
+impl crate::hal::loader::Window for Window {
+    ghost watch = { λ w. w.address };
+    ghost byte = { λ w. w.value };
+    ghost source = { λ w. w.source };
+    ghost size = { λ w. w.len };
+    ghost cleared = { λ w. w.cleared };
+    ghost copied = { λ w. w.copied };
+    ghost fenced = { λ w. w.fenced };
+
+    #[total]
+    fn clear_byte(&mut self, offset: u64) {
+        if self.address == APP_BASE + offset {
+            self.value = 0;
+        }
+        self.cleared = offset + 1;
+    }
+
+    #[total]
+    fn read_byte(&self, offset: u64) -> u8 {
+        if self.address >= APP_BASE && self.address - APP_BASE == offset {
+            self.source
+        } else {
+            // Reads at other offsets do not affect the watched byte.
+            0
+        }
+    }
+
+    #[total]
+    fn write_byte(&mut self, offset: u64, value: u8) {
+        if self.address == APP_BASE + offset {
+            self.value = value;
+        }
+        self.copied = offset + 1;
+    }
+
+    #[total]
+    fn fence_i(&mut self) {
+        self.fenced = true;
+    }
+}

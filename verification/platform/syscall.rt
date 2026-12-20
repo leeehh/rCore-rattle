@@ -1,0 +1,48 @@
+//! Observe the commands issued during one trap. In particular, a rejected
+//! descriptor produces a trace, but never a user-buffer read.
+
+use crate::hal::syscall::SyscallPort;
+
+#[derive(Drop)]
+pub struct Syscalls {
+    pub phase: u8,
+    pub address: u64,
+    pub len: u64,
+    pub code: i32,
+}
+
+impl Syscalls {
+    #[total]
+    pub fn new() -> Self
+        ensures idle { (result.phase, result.address, result.len, result.code) ≡ specs.idle_event }
+    {
+        Self { phase: 0, address: 0, len: 0, code: 0 }
+    }
+}
+
+impl SyscallPort for Syscalls {
+    ghost event = { λ p. (p.phase, p.address, p.len, p.code) };
+
+    #[total]
+    fn trace_write(&mut self) {
+        self.phase = 1;
+    }
+
+    #[total]
+    fn write_user(&mut self, address: u64, len: u64) {
+        self.phase = 2;
+        self.address = address;
+        self.len = len;
+    }
+
+    #[total]
+    fn report_exit(&mut self, code: i32) {
+        self.phase = 3;
+        self.code = code;
+    }
+}
+
+// The Rust dialect lowers `raw as i32` to this standard Rattle intrinsic.
+#[intrinsic = "truncating_cast"]
+#[lang = "truncating_cast"]
+pub fn truncating_cast<From, To>(value: From) -> To;
