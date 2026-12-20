@@ -10,6 +10,9 @@ ifeq ($(MODE), release)
 	MODE_ARG := --release
 endif
 
+# Keep the caller's PATH first, then look for QEMU, Rattle and cargo-binutils.
+export PATH := $(PATH):/usr/local/bin:$(HOME)/.local/bin:$(or $(CARGO_HOME),$(HOME)/.cargo)/bin
+
 # BOARD
 BOARD := qemu
 SBI ?= rustsbi
