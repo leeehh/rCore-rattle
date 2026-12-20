@@ -1,29 +1,5 @@
-//! Independent proof obligations. Normal boot never calls these functions.
-use crate::{kernel, platform::Model};
+//! Composition and system properties checked independently of normal boot.
 
-// Observe the memory exactly at completion of the clear, before the logger
-// can use any globals. Both the address and the old byte are unrestricted.
-#[total]
-pub fn memory(start: u64, end: u64, address: u64, value: u8)
-    requires { start ≤ end }
-{
-    let mut board = Model::new(start, end, address, value, 0);
-    kernel::bss::clear(&mut board, start, end);
-    prove! { start ≤ address → address < end → board.memory.value ≡ 0 };
-    prove! { address < start → board.memory.value ≡ value };
-    prove! { end ≤ address → board.memory.value ≡ value };
-}
-
-#[total]
-pub fn panic_exit() {
-    let mut fault = Model::new(0, 0, 0, 0, 0);
-    kernel::panic::fail(&mut fault);
-    prove! { fault.device.sent ≡ true × fault.device.command ≡ 0x1_3333 };
-}
-
-#[total]
-pub fn exit_codes() {
-    let reset = kernel::exit::exit_word(kernel::exit::RESET);
-    let ordinary = kernel::exit::exit_word(0x10001);
-    prove! { reset ≡ 0x7777 × ordinary ≡ 0x1_3333 };
-}
+pub mod memory;
+pub mod panic;
+pub mod exit;

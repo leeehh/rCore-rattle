@@ -38,8 +38,9 @@ make check-bss
 | `os/src/kernel/mod.rs` | `src/kernel.rt` | 内核模块声明 |
 | `os/src/kernel/{boot,bss,exit,logging,panic}.rs` | `src/kernel/*.rt` | 实际控制流、清零循环、编码、日志筛选和失败处理 |
 | `verification/{main,platform}.rt` | `src/{main,platform}.rt` | 手写的验证入口和平台模块入口 |
-| `verification/{lang_items,properties}.rt` | `src/{lang_items,properties}.rt` | Rattle 语言项和独立证明 |
+| `verification/{lang_items,properties}.rt` | `src/{lang_items,properties}.rt` | Rattle 语言项和性质模块入口 |
 | `verification/platform/*.rt` | `src/platform/*.rt` | 内存、控制台和退出设备模型，保留子模块层级 |
+| `verification/properties/*.rt` | `src/properties/*.rt` | 按主题组织的组合性质与系统级性质 |
 
 `rs2rt` 将独立行 `//@` 替换为等宽空白，检查标注位置及擦除后的 Rust 语法。脚本再次使用 `--check` 核对生成树。RV64 专有的入口汇编、链接符号、MMIO、SBI、格式化及等待循环保留在部署路径。
 
@@ -64,7 +65,17 @@ make check-bss
 - **正常退出。** 只有完成规定的输出才能请求 `0x5555`。[exit_word](../os/src/kernel/exit.rs) 保留三个特殊命令，其余输入的低 16 位移到高半字，低半字为 `0x3333`。发送后进入终态，不能再提交第二条命令。
 - **Panic。** [平台 panic handler](../os/src/platform/lang_items.rs) 使用独立的诊断上下文，调用 [panic::fail](../os/src/kernel/panic.rs)。该路径必须先请求报告错误，再提交 `0x13333`。这项证明从进入失败处理函数开始，不推断异常一定能转入该处理函数。
 
-[独立证明](properties.rt) 包括任意观察点的清零效果、panic 诊断与失败退出、重置命令和普通退出码。尤其是观察点恰好等于 `end` 时，字节应保持原值。这些函数不在正常启动路径上，`theorem` 对它们逐一检查。[语言项](lang_items.rt) 提供验证所需的最小运行支持。[Lib.antt](proofs/Lib.antt) 提供自动证明规则及检查算术失败时的 `failed_operator` 证明，后者改编自 Rattle 的 `library/core/proofs/Process.antt`，见 [Apache 2.0 许可证](proofs/LICENSE)。
+## 组合性质与系统级性质
+
+[properties.rt](properties.rt) 只声明子模块。`theorem` 会检查各模块中的证明函数，正常启动无需调用它们。新增性质时，在 `properties/` 下编写相应的 `.rt` 文件并在模块入口声明，构建脚本会保留目录层级。
+
+| 子模块 | 第一章检查的性质 |
+| --- | --- |
+| [memory.rt](properties/memory.rt) | 清零后区间内的任意字节为零，区间外的字节保持原值，包括地址恰好等于 `end` 的情况。 |
+| [panic.rt](properties/panic.rt) | 调用内核的 panic 处理流程后，退出设备收到失败命令 `0x13333`。 |
+| [exit.rt](properties/exit.rt) | 重置命令原样通过，普通状态 `0x10001` 编码为 `0x13333`。 |
+
+[语言项](lang_items.rt) 提供验证所需的最小运行支持。[Lib.antt](proofs/Lib.antt) 提供自动证明规则及检查算术失败时的 `failed_operator` 证明，后者改编自 Rattle 的 `library/core/proofs/Process.antt`，见 [Apache 2.0 许可证](proofs/LICENSE)。
 
 ## MIR 与外部代码
 

@@ -1,0 +1,8 @@
+use crate::kernel;
+
+#[total]
+pub fn command_encoding() {
+    let reset = kernel::exit::exit_word(kernel::exit::RESET);
+    let ordinary = kernel::exit::exit_word(0x10001);
+    prove! { reset ≡ 0x7777 × ordinary ≡ 0x1_3333 };
+}
