@@ -9,14 +9,15 @@
 | `main` | 公用双编译框架、标注转换器和项目说明。`os/` 保留可直接运行的基础内核。 |
 | `ch1` 至 `ch9` | 各章参考实现，用于对照运行行为。 |
 | `ch1-rattle` | 已接入双编译，覆盖 BSS 清零、启动顺序、问候与日志、正常退出和 panic 处理。 |
-| `ch2-rattle` 至 `ch9-rattle` | 各章独立开发分支，目前与对应参考分支一致。 |
+| `ch2-rattle` | 已接入双编译，覆盖批次调度、装载窗口、初始现场、Trap 与 write、exit。AnTT 定义应用状态和迁移，证明有限执行中每个应用至多启动一次。 |
+| `ch3-rattle` 至 `ch9-rattle` | 各章独立开发分支，目前与对应参考分支一致。 |
 
-## 运行与验证第一章
+## 运行与验证前两章
 
-从仓库根目录执行。只运行内核时，执行到 `make run` 即可。验证命令使用本地 `main` 分支中的工具。
+以下以第二章为例，从仓库根目录执行。首次使用第二章需要先准备下方的[外部用户程序](#外部用户程序)。第一章将分支名改为 `ch1-rattle` 即可。只运行内核时执行到 `make run`，验证命令使用本地 `main` 分支中的工具。
 
 ```bash
-git switch ch1-rattle
+git switch ch2-rattle
 cd os
 make run
 make verify
@@ -27,13 +28,19 @@ make verify
 | `make build` | 编译 RV64 内核 |
 | `make run` | 构建并通过 QEMU 启动内核 |
 | `make run LOG=TRACE` | 启动并输出五个级别的日志 |
-| `make mir` | 运行前端 `rattle mir`，生成 `target/verification/preview/ch1.mir`，跳过证明 |
-| `make verify` | 依次运行 `contracts → theorem → typing → verdict --mir`，生成 `target/verification/verified/ch1.mir` |
+| `make mir` | 运行前端 `rattle mir`，生成 `target/verification/preview/ch2.mir`，跳过证明 |
+| `make verify` | 依次运行 `contracts → theorem → typing → verdict --mir`，生成 `target/verification/verified/ch2.mir` |
 | `make dual` | 构建 RV64 内核并完成正式验证 |
-| `make check` | 正式验证、19 个反例、宿主 Rust 测试和 QEMU 回归 |
+| `make check` | 正式验证、反例（第一章 19 个，第二章 37 个）、宿主 Rust 测试和 QEMU 回归 |
 | `make check-bss` | 用 GDB 预填 BSS，观察实际清零范围和边界 |
+| `make check-trap` | 第二章专用，用 GDB 检查实际装载窗口、保存现场和返回寄存器 |
 
-前三条命令也可在 `main` 使用。验证和回归命令在已接入框架的章节分支运行。第一章的具体契约、模型和证明边界见 `git show ch1-rattle:verification/README.md`。
+前三条命令也可在 `main` 使用。第一章的 MIR 文件名为 `ch1.mir`。第二章的 `make check` 使用本地 `ch2` 作为参考，在临时目录用同一批用户程序对照两个内核。可用下列命令查看两章的契约、模型和证明边界。
+
+```bash
+git show ch1-rattle:verification/README.md
+git show ch2-rattle:verification/README.md
+```
 
 ## 公用框架
 
@@ -67,7 +74,7 @@ make verify
 | QEMU | `11.0.2`，使用 `qemu-system-riscv64` 和 `virt` 机型 |
 | RustSBI | `0.4.1` Prototyper Jump，仓内已包含 `bootloader/rustsbi-qemu.bin` |
 | 验证环境 | AVX2、Python 3、tar、Bazelisk 1.31.0（命令名 `bazel`）、Bazel 9.3.1、Rattle 和 AnTT 逻辑库 |
-| BSS 观察 | 启用 Python 支持的 `gdb-multiarch`，可用 `GDB` 指定命令 |
+| 启动与 Trap 观察 | 启用 Python 支持的 `gdb-multiarch`，可用 `GDB` 指定命令 |
 
 验证默认从 `PATH` 调用 `rattle`，从仓库根目录的 `../rattle/rattle` 加载逻辑库。缺少预构建逻辑库时，框架会执行 `bazel build //bazel:checked_linux_logic`。可用 `RATTLE`、`RATTLE_ROOT` 和 `RS2RT` 分别指定编译器、Rattle 源码目录和已构建的转换器。
 
@@ -80,12 +87,12 @@ cargo build --release --manifest-path tools/rs2rt/Cargo.toml
 cargo test --manifest-path tools/rs2rt/Cargo.toml --all-targets -- --include-ignored
 ```
 
-### 其他章节的用户程序
+### 外部用户程序
 
 `ch2` 和 `ch3` 还需要 Python 3。`ch2` 至 `ch8` 共用 `user/`。首次安装时从仓库根目录执行以下命令。
 
 ```bash
-git switch ch2
+git switch ch2-rattle
 git clone https://github.com/LearningOS/rCore-Tutorial-Test.git user
 git -C user apply ../scripts/user-nightly.patch
 ```
