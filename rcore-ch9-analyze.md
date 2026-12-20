@@ -36,7 +36,7 @@ rust-objcopy --binary-architecture=riscv64 --strip-all -O binary \
 ```bash
 cd os
 make -o build gdbserver MODE=debug GUI=on \
-  FS_IMG=../user/target/riscv64gc-unknown-none-elf/release/fs.img
+  FS_IMG=../user-ch9/target/riscv64gc-unknown-none-elf/release/fs.img
 ```
 
 `-o build` 直接使用前面生成的内核与镜像，`FS_IMG` 指定 release 用户镜像。图形显示的环境问题按 [README 中的说明](./README.md) 处理；实验程序名称和串口字符仍在终端一输入。

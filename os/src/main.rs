@@ -66,10 +66,12 @@ lazy_static! {
 #[unsafe(no_mangle)]
 pub fn rust_main(_hart_id: usize, dtb_pa: usize) -> ! {
     clear_bss();
+    // RustSBI may place the DTB below the first page mapped by the kernel.
+    device_tree::init(dtb_pa);
     mm::init();
     UART.init();
     logging::init();
-    device_tree::init(dtb_pa);
+    info!("CLOCK_FREQ from device tree: {}", device_tree::clock_freq());
     info!("KERN: init gpu");
     let _gpu = GPU_DEVICE.clone();
     info!("KERN: init keyboard");

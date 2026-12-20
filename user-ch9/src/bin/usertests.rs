@@ -47,7 +47,7 @@ static SUCC_TESTS: &[(&str, &str, &str, &str, i32)] = &[
 
 static FAIL_TESTS: &[(&str, &str, &str, &str, i32)] = &[
     ("stack_overflow\0", "\0", "\0", "\0", -11),
-    ("race_adder_loop\0", "\0", "\0", "\0", -6),
+    ("race_adder_arg\0", "5000\0", "\0", "\0", -6),
     ("priv_csr\0", "\0", "\0", "\0", -4),
     ("priv_inst\0", "\0", "\0", "\0", -4),
     ("store_fault\0", "\0", "\0", "\0", -11),
@@ -96,7 +96,9 @@ fn run_tests(tests: &[(&str, &str, &str, &str, i32)]) -> i32 {
         let pid = fork();
         if pid == 0 {
             exec(test.0, &arr[..]);
-            panic!("unreachable!");
+            // An exec failure must not be mistaken for an expected SIGABRT.
+            println!("Usertests: cannot execute {}", test.0);
+            user_lib::exit(-1);
         } else {
             let mut exit_code: i32 = Default::default();
             let wait_pid = waitpid(pid as usize, &mut exit_code);

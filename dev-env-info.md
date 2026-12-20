@@ -1,18 +1,8 @@
-# rCore-Tutorial-v3
-rCore-Tutorial version 3.x
+# rCore ch9 开发环境
 
-## Dependency
+- [Rust 工具链和组件](rust-toolchain.toml)
+- `cargo-binutils`，由 `make run` 在缺少构建工具时安装
+- `qemu-system-riscv64`，需支持 VirtIO 块设备、图形、输入和用户模式网络
+- [RustSBI Prototyper Jump](bootloader/README.md)
 
-### Binaries
-
-* rustc: 1.57.0-nightly (e1e9319d9 2021-10-14)
-
-* cargo-binutils: 0.3.3
-
-* qemu: 5.0.0
-
-* rustsbi-lib: 0.2.0-alpha.4
-
-  rustsbi-qemu: d4968dd2
-
-  rustsbi-k210: b689314e
+[构建和运行](README.md#工具链和运行)

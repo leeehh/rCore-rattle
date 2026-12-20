@@ -7,6 +7,9 @@
 **/target/
 **/Cargo.lock
 
+# Separate checkout for the user programs in chapters 2–8.
+/user/
+
 os/target/*
 os/.idea/*
 os/src/link_app.S

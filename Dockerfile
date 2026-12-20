@@ -46,7 +46,7 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     RUSTUP_DIST_SERVER=https://mirrors.ustc.edu.cn/rust-static \
     RUSTUP_UPDATE_ROOT=https://mirrors.ustc.edu.cn/rust-static/rustup 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
-    sh -s -- -y --no-modify-path --profile minimal --default-toolchain nightly
+    sh -s -- -y --no-modify-path --profile minimal --default-toolchain nightly-2026-08-15
 
 # 2.3. Build env for labs
 # See os/Makefile `env:` for example.
@@ -61,12 +61,3 @@ RUN rustup target add riscv64gc-unknown-none-elf && \
 
 # 2.4. Set GDB
 RUN ln -s /usr/bin/gdb-multiarch /usr/bin/riscv64-unknown-elf-gdb
-
-# Stage 3 Sanity checking
-FROM build as test
-RUN qemu-system-riscv64 --version && \
-    qemu-riscv64 --version && \
-    rustup --version && \
-    cargo --version && \
-    rustc --version && \
-    riscv64-unknown-elf-gdb --version

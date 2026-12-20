@@ -6,38 +6,20 @@
 
 本章实验参考书为 [《rCore-Tutorial-Book-v3》第九章：I/O 设备管理](https://rcore-os.cn/rCore-Tutorial-Book-v3/chapter9/index.html)。请按 [ch9 源代码分析与动态跟踪文档](./rcore-ch9-analyze.md)，围绕 UART 串口、virtio-blk 和 virtio-gpu 三个驱动完成静态分析、GDB 动态跟踪和实验报告。报告保存到 `reports/lab9.md`。
 
-## 工具链更新（ch9 必读）
+## 工具链和运行
 
-> **开始 ch9 实验前，必须先安装或更新 stable 工具链。前面章节使用的 `nightly-2024-05-02` 无法直接构建本章。**
+本章保留 Rust 2024 edition。[rust-toolchain.toml](./rust-toolchain.toml) 自动选择与 Rattle 一致的 `nightly-2026-08-15`、所需组件和 RISC-V 目标。运行时使用仓内的 [RustSBI 固件](./bootloader/README.md)。
 
-本章沿用上游的 Rust 2024 edition 和 `stable` 工具链，按以下命令完成准备。
+第 9 章使用仓内的 [user-ch9](./user-ch9/) 用户程序和设备示例。其他章节独立拉取的 `user/` 目录可以保留。
 
-在仓库根目录执行以下命令，安装或更新 stable，并准备所需组件和编译目标：
-
-```bash
-rustup toolchain install stable --profile minimal \
-  --component rust-src --component llvm-tools --component rustfmt --component clippy \
-  --target riscv64gc-unknown-none-elf
-```
-
-后续更新工具链可执行：
+在仓库根目录执行以下命令进入用户终端。
 
 ```bash
-rustup update stable
+cd os
+make run
 ```
 
-仓库中的 [rust-toolchain.toml](./rust-toolchain.toml) 会自动选择本分支使用的工具链，无需修改全局默认工具链。可在仓库根目录检查当前版本：
-
-```bash
-rustc --version
-cargo --version
-```
-
-构建还需要 `cargo-binutils`，尚未安装时执行：
-
-```bash
-cargo install cargo-binutils --locked
-```
+在 `>>` 提示符下输入 `hello_world` 运行示例程序。要运行用户测试，可在 `os/` 目录执行 `make run TEST=1`。
 
 ## 图形界面运行
 
@@ -100,16 +82,14 @@ AI过程记录：启动时默认使用 `auto`，可通过 `python3 course.py --a
 # setup build&run environment first
 $ git clone https://github.com/LearningOS/rCore-Tutorial-Code.git
 $ cd rCore-Tutorial-Code
-$ git clone https://github.com/LearningOS/rCore-Tutorial-Test.git user
-$ git checkout ch$ID
+$ git checkout ch9
 $ cd os
-# run OS in ch$ID
+# run OS in ch9
 $ make run
 ```
 
 If you want to use docker to build and run, you can use the following command:
 ```bash
-# After clone the `rCore-Tutorial-Test` repository to your local machine, you can use the following command to build and run:
 $ make build_docker
 $ make docker
 ```
