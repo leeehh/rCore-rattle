@@ -139,9 +139,7 @@ pub fn trap_return() -> ! {
 }
 
 #[no_mangle]
-/// handle trap from kernel
-/// Unimplement: traps/interrupts/exceptions from kernel mode
-/// Todo: Chapter 9: I/O device
+/// Report a kernel-mode trap and panic.
 pub fn trap_from_kernel() -> ! {
     use riscv::register::sepc;
     trace!("stval = {:#x}, sepc = {:#x}", stval::read(), sepc::read());
