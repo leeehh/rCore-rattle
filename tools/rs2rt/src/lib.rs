@@ -149,6 +149,26 @@ fn allowed(kind: Kind, before: Option<&SyntaxToken>, after: Option<&SyntaxToken>
             before.is_some_and(|t| matches!(t.text(), "{" | ","))
                 && at_boundary(next, K::RECORD_FIELD_LIST)
         }
+        Kind::GhostDeclaration | Kind::GhostDefinition => {
+            // Only the innermost associated-item list owns this gap. In particular,
+            // an inherent impl nested in a trait method cannot define a ghost.
+            if !at_boundary(next, K::ASSOC_ITEM_LIST) {
+                return false;
+            }
+            let Some(owner) = next
+                .parent_ancestors()
+                .find(|n| n.kind() == K::ASSOC_ITEM_LIST)
+                .and_then(|list| list.parent())
+            else {
+                return false;
+            };
+            if kind == Kind::GhostDeclaration {
+                owner.kind() == K::TRAIT
+            } else {
+                ast::Impl::cast(owner)
+                    .is_some_and(|i| i.trait_().is_some() && i.excl_token().is_none())
+            }
+        }
         Kind::Proof => {
             at_boundary(next, K::STMT_LIST) && next.parent_ancestors().any(|n| n.kind() == K::FN)
         }

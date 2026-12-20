@@ -46,12 +46,16 @@ pub fn id(x: u32) -> u32
 | 模块内的项之间 | `//@ ghost { from std.List use map };` |
 | 函数签名前 | `//@ #[total]` 或 `//@ #[never_panics]` |
 | 完整签名及 `where` 子句之后，函数体或声明分号之前 | `//@ ghost limit: { ℕ }`、`//@ requires { x ≤ limit }`、`//@ ensures same { result ≡ x }`，前后置条件均可省略名称 |
+| trait 的关联项之间 | `//@ ghost last: { Self → ℕ };` 声明用来描述状态的成员 |
+| `impl Trait for Type` 的关联项之间 | `//@ ghost last = { λ it. it.address };` 给出该成员的定义 |
 | 具名字段之间 | `//@ ghost sorted: { left ≤ right },`，原有字段保留逗号 |
 | 函数体内可以插入语句的位置 | `//@ prove! { a ≤ b };` |
 
 标记前只允许空格和制表符。多行标注在左花括号后立即换行，每行都要带 `//@`，包括右花括号所在行。多行标注见 [select.rs](fixtures/shared/select.rs)，ghost 字段和参数见 [ordered/mod.rs](fixtures/shared/ordered/mod.rs)。格式化后要留意签名与函数体之间的标注是否移位。
 
-首版只支持上表列出的语法。括号必须配对，花括号内暂不接受注释、引号、转义或 `;`、`=`、`#`、`!`，相等关系用 `≡`。共享源码只允许 `#[cfg(test)]` 条件，禁止 `#[path]`、宏定义和工具已识别的配置、环境、路径相关宏，如 `cfg!`、`debug_assert!`、`include!`、`env!`、`file!`。
+见 [port.rs](fixtures/shared/port.rs) 中的 trait 与实现。ghost 成员的分号属于标注。无函数体的方法仍需保留 Rust 声明的分号，方法契约写在它前面。方法的调用方和实现方都遵循 trait 上的契约。固有实现 `impl Type` 不能定义这些 ghost 成员。
+
+工具只支持上表列出的语法。括号必须配对，花括号内暂不接受注释、引号、转义或 `;`、`=`、`#`、`!`，相等关系用 `≡`。共享源码只允许 `#[cfg(test)]` 条件，禁止 `#[path]`、宏定义和工具已识别的配置、环境、路径相关宏，如 `cfg!`、`debug_assert!`、`include!`、`env!`、`file!`。
 
 ## 检查范围
 

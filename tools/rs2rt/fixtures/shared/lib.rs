@@ -1,6 +1,7 @@
 //@ #![dialect(Rust)]
 
 pub mod ordered;
+pub mod port;
 mod select;
 
 //@ #[total]

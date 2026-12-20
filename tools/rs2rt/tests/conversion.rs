@@ -81,6 +81,72 @@ impl Pair {
 }
 
 #[test]
+fn trait_contracts_keep_the_rust_semicolon_and_offsets() {
+    let port = include_str!("../fixtures/shared/port.rs");
+    for source in [port.to_owned(), port.replace('\n', "\r\n")] {
+        assert_eq!(convert(&source).unwrap(), source.replace("//@", "   "));
+    }
+    checked(
+        r#"trait TPort {
+    fn f(&self);
+    //@ ghost first: { Self → ℕ };
+    //@ ghost second: { Self → ℕ };
+}
+impl<T> TPort for S<T> {
+    //@ ghost first = {
+    //@     λ it. it.x
+    //@ };
+    fn f(&self) {}
+    //@ ghost second = { λ it. it.y };
+}"#,
+    );
+}
+
+#[test]
+fn ghost_members_must_belong_to_the_right_associated_item_list() {
+    let decl = "//@ ghost next: { Self → ℕ };";
+    let def = "//@ ghost next = { λ it. it.x };";
+    for body in [
+        format!("{decl}\ntrait P {{}}"),
+        format!("trait P {{\n{def}\n}}"),
+        format!("impl P for S {{\n{decl}\n}}"),
+        format!("impl S {{\n{def}\n}}"),
+        format!("impl !P for S {{\n{def}\n}}"),
+        format!("trait P {{ fn f()\n{decl}\n; }}"),
+        format!("trait P {{ #[cfg(test)]\n{decl}\nfn f(); }}"),
+        format!("trait P {{ fn f() {{\n{decl}\n}} }}"),
+        format!("impl P for S {{ fn f() {{ impl S {{\n{def}\n}} }} }}"),
+        format!("impl P for S {{ fn f(\n{def}\n) {{}} }}"),
+        format!("struct S {{\n{decl}\nx: u64 }}"),
+    ] {
+        rejects(&body);
+    }
+}
+
+#[test]
+fn reject_bad_member_names_and_injected_code() {
+    for decl in [
+        "ghost _: { ℕ };",
+        "ghost 2x: { ℕ };",
+        "ghost x: { ℕ }",
+        "ghost x: { ℕ }; fn extra();",
+        "ghost x: { ℕ } = { 0 };",
+    ] {
+        rejects(&format!("trait P {{\n//@ {decl}\n}}"));
+    }
+    for def in [
+        "ghost x.y = { λ it. it.x };",
+        "ghost x = { };",
+        "ghost x = { λ it. it.x }",
+        "ghost x = { λ it. it.x }; fn extra() {}",
+        "ghost x = { λ it. it.x = 0 };",
+        "ghost x = { λ it. {{ it.x; 1 }} };",
+    ] {
+        rejects(&format!("impl P for S {{\n//@ {def}\n}}"));
+    }
+}
+
+#[test]
 fn allow_only_test_configuration() {
     checked("#[cfg ( test )]\nmod tests { #[test] fn run() {} }");
     checked("const TEXT: &str = \"cfg!(unix) #[cfg_attr(test, inline)]\";");

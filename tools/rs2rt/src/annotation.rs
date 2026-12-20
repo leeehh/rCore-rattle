@@ -10,6 +10,8 @@ pub(crate) enum Kind {
     Clause,
     GhostImport,
     GhostField,
+    GhostDeclaration,
+    GhostDefinition,
     Proof,
 }
 
@@ -30,13 +32,13 @@ fn braced_kind(head: &str, body: &str, tail: &str) -> Result<Kind, &'static str>
     match (words.as_slice(), tail) {
         (["requires" | "ensures"], "") => Ok(Kind::Clause),
         (["requires" | "ensures", label], "") if name(label) => Ok(Kind::Clause),
-        (["ghost", field], "" | ",") if field.strip_suffix(':').is_some_and(name) => {
-            Ok(if tail.is_empty() {
-                Kind::Clause
-            } else {
-                Kind::GhostField
-            })
-        }
+        (["ghost", field], suffix) if field.strip_suffix(':').is_some_and(name) => match suffix {
+            "" => Ok(Kind::Clause),
+            "," => Ok(Kind::GhostField),
+            ";" => Ok(Kind::GhostDeclaration),
+            _ => Err("unexpected tokens after ghost declaration"),
+        },
+        (["ghost", member, "="], ";") if name(member) => Ok(Kind::GhostDefinition),
         (["ghost"], ";")
             if matches!(body.split_ascii_whitespace().next(), Some("from" | "use")) =>
         {
