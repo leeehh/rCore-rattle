@@ -96,9 +96,7 @@ fn run_tests(tests: &[(&str, &str, &str, &str, i32)]) -> i32 {
         let pid = fork();
         if pid == 0 {
             exec(test.0, &arr[..]);
-            // An exec failure must not be mistaken for an expected SIGABRT.
-            println!("Usertests: cannot execute {}", test.0);
-            user_lib::exit(-1);
+            panic!("unreachable!");
         } else {
             let mut exit_code: i32 = Default::default();
             let wait_pid = waitpid(pid as usize, &mut exit_code);
