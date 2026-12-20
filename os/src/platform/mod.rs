@@ -8,7 +8,6 @@ use crate::hal::{Layout, Platform};
 use core::{ops::Range, panic::PanicInfo};
 
 use log::{LevelFilter, Log, Metadata, Record};
-pub(super) use qemu::wait;
 pub(crate) use sbi::print;
 
 // Linker symbols denote endpoints. Never read the bytes at the symbols.
@@ -83,8 +82,8 @@ impl Platform for Rv64<'_> {
         }
     }
 
-    fn request_exit(&mut self, command: u32) {
-        qemu::request_exit(command);
+    fn request_exit(&mut self, command: u32) -> ! {
+        qemu::exit(command)
     }
 }
 

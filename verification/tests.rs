@@ -10,6 +10,8 @@ use hal::{Layout, Platform};
 use kernel::{boot, bss, exit, logging};
 use platform::print as print_global;
 
+type Exit = ();
+
 // The default console is available before a kernel port has been selected.
 mod platform {
     use super::Arguments;

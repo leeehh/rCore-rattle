@@ -4,6 +4,9 @@
 mod platform;
 use platform::console::Arguments;
 
+// Return after submitting the command so proofs can inspect the device.
+type Exit = ();
+
 pub mod hal;
 pub mod kernel;
 pub mod lang_items;

@@ -70,9 +70,9 @@ pub trait Platform {
     //@ ensures reported { phase self.new ≡ specs.panicked }
     ;
 
-    /// Submit the final command. The device may stop the machine immediately.
-    fn request_exit(&mut self, command: u32)
-    //@ requires complete { (phase self.old ≡ specs.printing) ⊎ (phase self.old ≡ specs.panicked) }
+    /// RV64 never returns. Models return after recording the final command.
+    fn request_exit(&mut self, command: u32) -> crate::Exit
+//@ requires complete { (phase self.old ≡ specs.printing) ⊎ (phase self.old ≡ specs.panicked) }
     //@ requires drained { phase self.old ≡ specs.printing → pending self.old ≡ 0 }
     //@ requires success { phase self.old ≡ specs.printing → command ≡ 0x5555 }
     //@ requires failure { phase self.old ≡ specs.panicked → command ≡ 0x1_3333 }

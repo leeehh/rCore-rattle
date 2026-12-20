@@ -7,7 +7,10 @@
 | 部署 | [rust_main](../os/src/main.rs) | [Rv64](../os/src/platform/mod.rs) | Cargo 编译的 RV64 内核，由 RustSBI 和 QEMU 运行 |
 | 验证 | [main.rt](main.rt) | [Model](platform/mod.rt) | Rattle 在 x86-64 Linux 目标模型下检查的程序 MIR |
 
-两个入口各启动一次。RV64 从链接符号和编译时 `LOG` 取得参数，设备未停机时进入 `wfi` 等待。验证入口从 [Model::at_boot](platform/mod.rt) 取得平台和参数，调用同一个 `kernel::boot::run`，证明已提交 `0x5555` 后结束。模型只描述请求，不模拟设备停机或等待循环。
+两个入口各启动一次。RV64 从链接符号和编译时 `LOG` 取得参数，直接以 `kernel::boot::run` 结束。`boot::run` 和 `panic::fail` 的最后一步都是 `port.request_exit(...)`，返回类型 `crate::Exit` 由入口定义。
+
+- RV64 使用 `type Exit = !`。[qemu::exit](../os/src/platform/qemu.rs) 向 `0x100000` 写入一次退出命令，设备若未停机就循环执行 `wfi`。正常退出与 panic 共用这条路径。
+- 验证和宿主测试使用 `type Exit = ()`，记录命令后返回。验证入口从 [Model::at_boot](platform/mod.rt) 取得参数，调用同一个 `kernel::boot::run`，证明已提交 `0x5555`。模型不模拟设备停机或等待循环。
 
 ## 在 os 目录运行
 
@@ -99,6 +102,6 @@ make check-bss
 
 - [反例检查](run.py) 在临时副本中改变实现，保留契约和证明。19 项改动覆盖退出编码、内存写入、初始化次序、问候、日志格式、地址选择、阈值和 panic。每项都要求 `contracts` 成功且 `theorem` 在指定目标失败。11 项 `boot::run` 改动还要在同一份修改过的源码上运行宿主 `normal_boot` 测试，重现 BSS 未清零或启动事件序列不匹配。其余 8 项要求证明器给出具体反例。
 - [宿主测试](tests.rs) 记录逐字节操作及所有平台请求，检查初始化前的公用宏、空区间、极值、完整输出和退出状态。[QEMU 测试](qemu.py) 从当次 ELF 读取符号，检查五种日志级别、未知值和关闭日志。正常路径只向 `0x100000` 发出一次 32 位 `0x5555` 写入。临时副本在问候处触发真实 panic，预期输出位置和消息，写入 `0x13333`，进程退出码为 1。
-- [GDB 检查](bss_gdb.py) 在进入 `rust_main` 时检查栈顶并预填非零 BSS，在首个写入后记录下界前的 64 字节，在 `log::set_logger` 入口确认整个区间清零且两侧哨兵未变。所用 GDB 须支持 Python，默认命令为 `gdb-multiarch`，可用 `GDB` 覆盖。
+- [GDB 检查](bss_gdb.py) 在 `rust_main` 的首条指令前检查初始栈顶。仅在这次测试中，GDB 将栈指针下移 64 字节，避免启动栈占用下界哨兵。随后预填非零 BSS 和两侧各 64 字节的哨兵，观察首字节清零，在 `log::set_logger` 入口确认整个区间清零且两侧哨兵未变。所用 GDB 须支持 Python，默认命令为 `gdb-multiarch`，可用 `GDB` 覆盖。
 
 形式化结论依赖平台接口。真实运行还依赖单核独占、链接布局、栈与 BSS 分离、可写权限、日志配置映射、SBI 和设备行为。证明只覆盖发出的请求及模型中的状态变化。设备可能直接停机，若返回则由平台执行 `wfi`。没有对真实硬件调用给出终止性保证，也没有证明 Rust 2021 与 Rattle 方言完全等价或 RV64 机器码正确。

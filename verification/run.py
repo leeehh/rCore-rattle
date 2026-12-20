@@ -34,7 +34,7 @@ def check_mutations(project):
     zero = "port.write(address, 0);"
     clear = "bss::clear(port, start, end);"
     init = "port.init_log(ceiling);"
-    exit_ok = "port.request_exit(exit::exit_word(exit::SUCCESS));"
+    exit_ok = "port.request_exit(exit::exit_word(exit::SUCCESS))"
     cases = [
         ("exit.rs", "(code << 16) | 0x3333", "(code << 16) | 0x3334", "returns-clause-low"),
         ("bss.rs", "        end - start\n", "        end - start - 1\n", "returns-clause-ordered"),
@@ -45,7 +45,7 @@ def check_mutations(project):
         ("boot.rs", clear, "", "init_log-requires-clause-cleared"),
         ("boot.rs", clear + "\n    " + init, init + "\n    " + clear,
          "init_log-requires-clause-cleared"),
-        ("boot.rs", init, init + " " + exit_ok, "request_exit-requires-clause-complete"),
+        ("boot.rs", init, init + " " + exit_ok + ";", "request_exit-requires-clause-complete"),
         ("boot.rs", 'println!("[kernel] Hello, world!");', "",
          "layout-layout-requires-clause-initialized"),
         ("boot.rs", "Hello, world!", "Hello, Rust!", "console_out!print-requires-clause-message"),
@@ -55,7 +55,7 @@ def check_mutations(project):
          "console_out!print-then-enabled-4-requires-clause-first"),
         ("boot.rs", "enabled(1, ceiling)", "enabled(2, ceiling)", "request_exit-requires-clause-drained"),
         ("boot.rs", exit_ok, "", "returns-clause-sent"),
-        ("boot.rs", exit_ok, exit_ok + " " + exit_ok, "request_exit-2-requires-clause-complete"),
+        ("boot.rs", exit_ok, exit_ok + "; " + exit_ok, "request_exit-2-requires-clause-complete"),
         ("panic.rs", "port.report_panic();", "", "request_exit-requires-clause-complete"),
         ("panic.rs", "exit::FAILURE", "exit::SUCCESS", "request_exit-requires-clause-failure"),
     ]

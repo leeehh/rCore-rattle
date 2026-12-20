@@ -10,8 +10,6 @@ from qemu import ELF, IMAGE, OS, kernel_symbols, qemu_command
 
 
 def commands(socket, symbols):
-    # rust_main legitimately saves registers on the stack. Take the stack
-    # snapshot when the first BSS byte changes, after the prologue.
     return f"""set pagination off
 set confirm off
 set print frame-arguments none
@@ -27,9 +25,15 @@ def reg(name):
 assert reg("pc") == {symbols["rust_main"]}, "did not reach rust_main"
 assert reg("sp") == {symbols["boot_stack_top"]}, "wrong entry stack"
 first, last = {symbols["sbss"]}, {symbols["ebss"]}
+# Reserve the lower guard before the prologue. Otherwise the live stack
+# can hold the BSS cursor here and legitimately change during clearing.
+guard = b'X' * 64
+gdb.execute("set $sp = " + hex(reg("sp") - len(guard)))
+assert reg("sp") % 16 == 0 and reg("sp") <= first - len(guard)
 pattern = b'Z' * (last - first)
+ram.write_memory(first - len(guard), guard)
 ram.write_memory(first, pattern)
-ram.write_memory(last, b'X')
+ram.write_memory(last, guard)
 assert read(first, len(pattern)) == pattern
 end
 watch -location *({symbols["sbss"]:#x} as *mut u8)
@@ -39,15 +43,14 @@ continue
 python
 assert reg("pc") != {symbols["log::set_logger"]}, "logger reached before first store"
 assert read(first, 1) == bytes(1), "first store did not clear BSS"
-stack = read(first - 64, 64)
 end
 delete $watch
 continue
 python
 assert reg("pc") == {symbols["log::set_logger"]}, "logger was not reached"
 assert read(first, len(pattern)) == bytes(len(pattern)), "BSS not fully cleared"
-assert read(first - 64, 64) == stack, "bytes immediately before BSS changed"
-assert read(last, 1) == b'X', "end sentinel changed"
+assert read(first - len(guard), len(guard)) == guard, "bytes immediately before BSS changed"
+assert read(last, len(guard)) == guard, "bytes immediately after BSS changed"
 print(len(pattern), "BSS bytes cleared before logger initialization, adjacent guards intact")
 end
 detach

@@ -4,9 +4,9 @@
 use super::{bss, exit, logging};
 use crate::hal::Platform;
 
-/// The last action requests shutdown. The RV64 entry waits if the device returns.
+/// Initialize the kernel, print the boot log and request a successful exit.
 //@ #[total]
-pub fn run<P: Platform>(port: &mut P, start: u64, end: u64, ceiling: u8)
+pub fn run<P: Platform>(port: &mut P, start: u64, end: u64, ceiling: u8) -> crate::Exit
 //@ requires bounds { start ≤ end }
 //@ requires position { P-Platform.next port.old ≡ start }
 //@ requires region { P-Platform.limit port.old ≡ end }
@@ -55,5 +55,5 @@ pub fn run<P: Platform>(port: &mut P, start: u64, end: u64, ceiling: u8)
         }
     });
 
-    port.request_exit(exit::exit_word(exit::SUCCESS));
+    port.request_exit(exit::exit_word(exit::SUCCESS))
 }

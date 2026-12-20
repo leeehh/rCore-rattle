@@ -10,8 +10,7 @@ fn panic(info: &PanicInfo<'_>) -> ! {
         unwritten: 0..0,
         panic: Some(info),
     };
-    crate::kernel::panic::fail(&mut port);
-    super::wait()
+    crate::kernel::panic::fail(&mut port)
 }
 
 pub(super) fn report(info: &PanicInfo<'_>) {
