@@ -3,6 +3,7 @@
 pub mod hal;
 pub mod kernel;
 mod platform;
+use platform::Model;
 
 // Only the language items needed by the shared Rust dialect. The checked
 // arithmetic failure path aborts. Its implementation is proved in proofs/.
@@ -29,11 +30,9 @@ pub fn failed_operator(reason: u8) -> !
 fn check_boot(start: u64, end: u64, ceiling: u8)
     requires { (start ≤ end) × (ceiling ≤ 5) }
 {
-    let mut board = platform::Model {
-        cursor: start, end, address: start, value: 255, stage: 0, remaining: ceiling, command: 0,
-    };
+    let mut board = Model::new(start, end, start, 255, ceiling);
     kernel::boot::run(&mut board, start, end, ceiling);
-    prove! { board.stage ≡ specs.sent × board.command ≡ 0x5555 };
+    prove! { board.device.sent ≡ true × board.device.command ≡ 0x5555 };
 }
 
 // Observe the memory exactly at completion of the clear, before the logger
@@ -42,13 +41,11 @@ fn check_boot(start: u64, end: u64, ceiling: u8)
 fn check_memory(start: u64, end: u64, address: u64, value: u8)
     requires { start ≤ end }
 {
-    let mut board = platform::Model {
-        cursor: start, end, address, value, stage: 0, remaining: 0, command: 0,
-    };
+    let mut board = Model::new(start, end, address, value, 0);
     kernel::bss::clear(&mut board, start, end);
-    prove! { start ≤ address → address < end → board.value ≡ 0 };
-    prove! { address < start → board.value ≡ value };
-    prove! { end ≤ address → board.value ≡ value };
+    prove! { start ≤ address → address < end → board.memory.value ≡ 0 };
+    prove! { address < start → board.memory.value ≡ value };
+    prove! { end ≤ address → board.memory.value ≡ value };
 }
 
 #[total]
@@ -58,11 +55,9 @@ fn main() {
     check_boot(4096, 8192, 5);
     check_boot(4096, 4096, 0);
 
-    let mut fault = platform::Model {
-        cursor: 0, end: 0, address: 0, value: 0, stage: 0, remaining: 0, command: 0,
-    };
+    let mut fault = Model::new(0, 0, 0, 0, 0);
     kernel::panic::fail(&mut fault);
-    prove! { fault.stage ≡ specs.sent × fault.command ≡ 0x1_3333 };
+    prove! { fault.device.sent ≡ true × fault.device.command ≡ 0x1_3333 };
 
     let reset = kernel::exit::exit_word(kernel::exit::RESET);
     let ordinary = kernel::exit::exit_word(0x10001);

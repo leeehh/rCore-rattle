@@ -35,9 +35,22 @@ make check-bss
 | `os/src/hal/mod.rs` | `src/hal.rt` | 平台接口、Ghost 观察量和调用契约 |
 | `os/src/kernel/mod.rs` | `src/kernel.rt` | 内核模块声明 |
 | `os/src/kernel/{boot,bss,exit,logging,panic}.rs` | `src/kernel/*.rt` | 实际控制流、清零循环、编码、日志筛选和失败处理 |
-| `verification/{main,platform}.rt` | `src/{main,platform}.rt` | 手写的验证入口与平台模型，直接复制 |
+| `verification/{main,platform}.rt` | `src/{main,platform}.rt` | 手写的验证入口和平台模块入口 |
+| `verification/platform/*.rt` | `src/platform/*.rt` | 内存、控制台和退出设备模型，保留子模块层级 |
 
 `rs2rt` 将独立行 `//@` 替换为等宽空白，检查标注位置及擦除后的 Rust 语法。脚本再次使用 `--check` 核对生成树。RV64 专有的入口汇编、链接符号、MMIO、SBI、格式化及等待循环保留在部署路径。
+
+## 平台模型
+
+[platform.rt](platform.rt) 组装 `Model`，将各子模块的状态映射到 HAL 的 Ghost 成员，并把平台调用转发给对应模型。[验证入口](main.rt) 用 `Model::new` 指定 BSS 范围、观察地址、旧字节和日志阈值。
+
+| 子模块 | 状态和操作 |
+| --- | --- |
+| [memory.rt](platform/memory.rt) | `Memory` 维护清零游标、终点和一个任意地址的字节值。每次写入推进游标，仅在地址匹配时改变观察值。 |
+| [console.rt](platform/console.rt) | `Console` 维护初始化、问候、日志输出和 panic 报告阶段，检查下一个请求的日志级别。 |
+| [device.rt](platform/device.rt) | `ExitDevice` 记录是否已提交退出请求及其命令字，只允许提交一次。 |
+
+控制台的阶段始终早于 `specs.sent`。只有退出设备收到命令后，整体平台的 `phase` 才变为 `specs.sent`。
 
 ## 平台契约如何限制控制流
 
