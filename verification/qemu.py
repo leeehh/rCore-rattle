@@ -57,36 +57,41 @@ def qemu_command(image):
 def boot(image):
     result = subprocess.run(
         [*qemu_command(image), "-trace", "enable=memory_region_ops_write"],
-        cwd=OS, timeout=15, text=True, capture_output=True,
+        cwd=OS, timeout=15, capture_output=True,
     )
-    output = [line for line in result.stdout.splitlines() if "[kernel]" in line]
-    writes = re.findall(r"addr 0x100000 value (\w+) size (\d+)", result.stderr)
+    # Keep original line endings when comparing the actual SBI stream.
+    output = [line for line in result.stdout.decode().splitlines() if "[kernel]" in line]
+    writes = re.findall(r"addr 0x100000 value (\w+) size (\d+)", result.stderr.decode())
     return result, output, writes
 
 
 def check(level):
     subprocess.run(["make", "--quiet", IMAGE, f"LOG={level}"], cwd=OS, check=True)
     result, output, writes = boot(IMAGE)
-    if result.returncode or output != expected(level) or writes != [("0x5555", "4")]:
+    lines = expected(level)
+    if (result.returncode or output != lines or writes != [("0x5555", "4")]
+            or not result.stdout.endswith(("\n".join(lines) + "\n").encode())):
         raise SystemExit(f"LOG={level} exit={result.returncode} writes={writes}\n"
-                         f"{result.stdout}\n{result.stderr[-500:]}")
+                         f"{result.stdout.decode()}\n{result.stderr[-500:].decode()}")
     print(f"LOG={level or 'off'}: {len(output)} kernel lines, exit write 0x5555")
 
 
 def check_panic():
-    # Trigger the real panic handler in a disposable copy of the platform.
+    # Trigger the real panic handler just before the kernel emits its greeting.
     with tempfile.TemporaryDirectory(dir=OS / "target") as tmp:
         kernel = Path(tmp)
         # Cargo inherits the target and linker flags from os/.cargo.
         shutil.copytree(OS / "src", kernel / "src")
         for file in ("Cargo.toml", "Cargo.lock", "Makefile"):
             shutil.copyfile(OS / file, kernel / file)
-        platform = kernel / "src/platform/mod.rs"
-        source = platform.read_text()
-        greeting = 'println!("[kernel] Hello, world!")'
+        boot_source = kernel / "src/kernel/mod.rs"
+        source = boot_source.read_text()
+        greeting = 'println!("[kernel] Hello, world!");'
         if source.count(greeting) != 1:
-            raise SystemExit("Expected exactly one platform greeting for panic injection")
-        platform.write_text(source.replace(greeting, 'panic!("injected panic")'))
+            raise SystemExit("Expected exactly one kernel greeting for panic injection")
+        # Keep the rest of the kernel reachable under deny(warnings).
+        fault = 'if core::hint::black_box(true) { panic!("injected panic"); }'
+        boot_source.write_text(source.replace(greeting, fault + "\n    " + greeting))
         subprocess.run(["make", "--quiet", IMAGE], cwd=kernel, check=True)
         result, output, writes = boot(kernel / IMAGE)
         if (result.returncode != 1 or writes != [("0x13333", "4")]

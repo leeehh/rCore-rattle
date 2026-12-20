@@ -1,24 +1,59 @@
 //! Run the kernel's production control flow against an observable host device.
+#[macro_use]
+#[path = "../os/src/platform/console.rs"]
+mod console;
 #[path = "../os/src/hal/mod.rs"]
 mod hal;
 #[path = "../os/src/kernel/mod.rs"]
 mod kernel;
 
-use hal::{Platform, Section};
+use core::fmt::Arguments;
+use hal::{Layout, Platform};
 use kernel::{boot, bss, exit, logging};
+
+// The default console is available before a kernel port has been selected.
+mod platform {
+    use super::Arguments;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static OUTPUT: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+
+    pub fn print(args: Arguments<'_>) {
+        let text = args.to_string();
+        OUTPUT.with_borrow_mut(|output| output.push_str(&text));
+    }
+
+    pub fn take_output() -> String {
+        OUTPUT.take()
+    }
+}
+
+#[test]
+fn console_before_init() {
+    print!("early console ");
+    print!("#{}", 1);
+    println!();
+    println!("hello");
+    println!("address {:#x} {:02}", 42, 7);
+    assert_eq!(
+        platform::take_output(),
+        "early console #1\nhello\naddress 0x2a 07\n"
+    );
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
     Write(u64, u8),
     Init(u8),
-    Greet,
-    Log(&'static str),
+    Print(String),
     Panic,
     Exit(u32),
 }
 
 struct Recorder {
-    start: u64,
+    bss: (u64, u64),
     memory: Vec<u8>,
     events: Vec<Event>,
 }
@@ -27,7 +62,7 @@ impl Recorder {
     fn new(start: u64, end: u64) -> Self {
         let size = usize::try_from(end - start).unwrap();
         Self {
-            start,
+            bss: (start, end),
             // Keep a guard byte at either end, even for an empty range.
             memory: vec![0xa5; size + 2],
             events: Vec::new(),
@@ -44,7 +79,7 @@ impl Recorder {
 
 impl Platform for Recorder {
     fn write(&mut self, address: u64, value: u8) {
-        let offset = usize::try_from(address.checked_sub(self.start).unwrap()).unwrap();
+        let offset = usize::try_from(address.checked_sub(self.bss.0).unwrap()).unwrap();
         self.memory[1 + offset] = value;
         self.events.push(Event::Write(address, value));
     }
@@ -54,19 +89,24 @@ impl Platform for Recorder {
         self.events.push(Event::Init(ceiling));
     }
 
-    fn greet(&mut self) {
-        self.events.push(Event::Greet);
+    fn layout(&self) -> Layout {
+        // Distinct endpoints expose swapped ranges and reversed stack bounds.
+        Layout {
+            text: (0x1000, 0x1abc),
+            rodata: (0x2000, 0x2def),
+            data: (0x3000, 0x30ff),
+            stack: (0x4000, 0x7ff0),
+            bss: self.bss,
+        }
     }
 
-    fn log(&mut self, section: Section) {
-        let name = match section {
-            Section::Text => "text",
-            Section::Rodata => "rodata",
-            Section::Data => "data",
-            Section::Stack => "stack",
-            Section::Bss => "bss",
-        };
-        self.events.push(Event::Log(name));
+    fn print(&mut self, args: Arguments<'_>) {
+        let text = args.to_string();
+        if let Some(Event::Print(output)) = self.events.last_mut() {
+            output.push_str(&text);
+        } else {
+            self.events.push(Event::Print(text));
+        }
     }
 
     fn report_panic(&mut self) {
@@ -131,7 +171,6 @@ fn extreme_bounds() {
 #[test]
 fn normal_boot() {
     use Event::*;
-    let sections = ["text", "rodata", "data", "stack", "bss"];
     for ceiling in 0..=5 {
         let visible = (1..=5)
             .rev()
@@ -141,15 +180,24 @@ fn normal_boot() {
         for (start, end) in [(0, 0), (0x8000, 0x9000), (u64::MAX - 2, u64::MAX)] {
             let mut port = Recorder::new(start, end);
             boot::run(&mut port, start, end, ceiling);
-            let mut expected: Vec<_> = (start..end).map(|i| Write(i, 0)).collect();
-            expected.extend([Init(ceiling), Greet]);
-            expected.extend(
-                sections[5 - ceiling as usize..]
-                    .iter()
-                    .map(|&name| Log(name)),
-            );
-            expected.push(Exit(0x5555));
-            assert_eq!(port.events, expected);
+            let (writes, output) = port.events.split_at(usize::try_from(end - start).unwrap());
+            for (write, address) in writes.iter().zip(start..end) {
+                assert_eq!(*write, Write(address, 0));
+            }
+            let bss = format!("\x1b[31m[ERROR] [kernel] .bss [{start:#x}, {end:#x})\x1b[0m\n");
+            let logs = [
+                "\x1b[90m[TRACE] [kernel] .text [0x1000, 0x1abc)\x1b[0m\n",
+                "\x1b[32m[DEBUG] [kernel] .rodata [0x2000, 0x2def)\x1b[0m\n",
+                "\x1b[34m[ INFO] [kernel] .data [0x3000, 0x30ff)\x1b[0m\n",
+                "\x1b[93m[ WARN] [kernel] boot_stack top=bottom=0x7ff0, lower_bound=0x4000\x1b[0m\n",
+                &bss,
+            ];
+            let mut text = String::from("[kernel] Hello, world!\n");
+            for line in &logs[5 - usize::from(ceiling)..] {
+                text.push_str(line);
+            }
+            let expected = [Init(ceiling), Print(text), Exit(0x5555)];
+            assert_eq!(output, expected, "ceiling={ceiling}");
             port.assert_cleared();
         }
     }

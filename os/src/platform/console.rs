@@ -1,21 +1,39 @@
-//! Allocation-free formatted output, also usable before logger initialization.
+// Common rCore console macros. The default output also works during panic.
 
-use core::fmt::{self, Write};
-
-struct Console;
-
-impl Write for Console {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        text.chars().for_each(super::sbi::putchar);
-        Ok(())
-    }
+// Use the global console unless the caller has a platform handle in scope.
+macro_rules! console_out {
+    ($args:expr) => {
+        $crate::platform::print($args)
+    };
 }
 
-pub(super) fn line(args: fmt::Arguments<'_>) {
-    Console.write_fmt(args).unwrap();
-    super::sbi::putchar('\n');
+// Bind output to the current boot, without storing a global mutable reference.
+macro_rules! with_console {
+    ($port:ident, $body:block) => {{
+        macro_rules! console_out {
+            ($args:expr) => {
+                $port.print($args)
+            };
+        }
+        $body
+    }};
 }
 
+/// Print formatted text to the console.
+#[macro_export]
+macro_rules! print {
+    ($fmt:literal $(, $($arg:tt)+)?) => {{
+        console_out!(format_args!($fmt $(, $($arg)+)?))
+    }};
+}
+
+/// Print formatted text followed by a newline.
+#[macro_export]
 macro_rules! println {
-    ($($args:tt)*) => { $crate::platform::console::line(format_args!($($args)*)) };
+    () => {
+        $crate::print!("\n")
+    };
+    ($fmt:literal $(, $($arg:tt)+)?) => {{
+        console_out!(format_args!(concat!($fmt, "\n") $(, $($arg)+)?))
+    }};
 }

@@ -1,6 +1,8 @@
-from Rattle.ch1.types use hal-Section as Section
-from Prim.Native.Nat use ℕ
-from native.Bool use leb, ltb
+pub from Rattle.ch1.types use hal-Layout as Layout
+from std.List use List
+from text.TextBytes use bytes
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
 from std.Bool use cond, ◌&&◌
 
 -- Pointwise memory specification, including both sides of the frame.
@@ -19,10 +21,32 @@ panicked = 3
 abbrev pub sent : ℕ
 sent = 4
 
--- The next visible section is determined by its level and the selected ceiling.
-abbrev pub level : Section → ℕ
-level Section.Text = 5
-level Section.Rodata = 4
-level Section.Data = 3
-level Section.Stack = 2
-level Section.Bss = 1
+-- Compare the format string byte for byte, including padding, ANSI and LF.
+abbrev pub message : ℕ → ℕ → List ℕ
+message stage n =
+    cond (eqb stage ready) (bytes "[kernel] Hello, world!\n")
+   (cond (eqb n 5) (bytes "\x1b[90m[TRACE] [kernel] .text [{:#x}, {:#x})\x1b[0m\n")
+   (cond (eqb n 4) (bytes "\x1b[32m[DEBUG] [kernel] .rodata [{:#x}, {:#x})\x1b[0m\n")
+   (cond (eqb n 3) (bytes "\x1b[34m[ INFO] [kernel] .data [{:#x}, {:#x})\x1b[0m\n")
+   (cond (eqb n 2) (bytes "\x1b[93m[ WARN] [kernel] boot_stack top=bottom={:#x}, lower_bound={:#x}\x1b[0m\n")
+                   (bytes "\x1b[31m[ERROR] [kernel] .bss [{:#x}, {:#x})\x1b[0m\n")))))
+
+abbrev pub count : ℕ → ℕ
+count stage = cond (eqb stage ready) 0 2
+
+abbrev pub first : Layout → ℕ → ℕ
+first m n =
+    cond (eqb n 5) m.text.0
+   (cond (eqb n 4) m.rodata.0
+   (cond (eqb n 3) m.«data».0
+   (cond (eqb n 2) m.stack.1 m.bss.0)))
+
+abbrev pub second : Layout → ℕ → ℕ
+second m n =
+    cond (eqb n 5) m.text.1
+   (cond (eqb n 4) m.rodata.1
+   (cond (eqb n 3) m.«data».1
+   (cond (eqb n 2) m.stack.0 m.bss.1)))
+
+abbrev pub after_line : ℕ → ℕ → ℕ
+after_line stage n = cond (eqb stage ready) n (n - 1)

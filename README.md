@@ -31,7 +31,7 @@ make run
 | `make mir` | 快速编译 kernel 和 HAL，生成 `target/verification/preview/ch1.mir` |
 | `make verify` | 跑通证明和 `verdict --mir`，生成 `target/verification/verified/ch1.mir` |
 | `make dual` | 构建 RV64 内核并运行正式验证 |
-| `make check` | 正式验证、15 个反例、宿主 Rust 测试和 QEMU 测试 |
+| `make check` | 正式验证、19 个反例、宿主 Rust 测试和 QEMU 测试 |
 | `make check-bss` | 用 GDB 在 QEMU 中预填 BSS，检查清零和边界 |
 
 验证命令默认使用 `PATH` 中的 `rattle` 和与本仓库并列的 `../rattle/rattle`。自定义路径和[验证范围](verification/README.md)见验证目录。

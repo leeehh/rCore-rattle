@@ -2,13 +2,13 @@
 //! The calls that cross from the kernel to the board. Ghost observations live
 //! only in Rattle. The RV64 implementation does not keep a duplicate boot log.
 
-/// The board formats these linker ranges at their respective log levels.
-pub enum Section {
-    Text,
-    Rodata,
-    Data,
-    Stack,
-    Bss,
+/// Linker symbols in lower, upper order for every region.
+pub struct Layout {
+    pub text: (u64, u64),
+    pub rodata: (u64, u64),
+    pub data: (u64, u64),
+    pub stack: (u64, u64),
+    pub bss: (u64, u64),
 }
 
 /// One port is used for normal boot. A panic has a fresh reporting port.
@@ -23,6 +23,7 @@ pub trait Platform {
     //@ ghost byte: { Self → ℕ };
     //@ ghost phase: { Self → ℕ };
     //@ ghost pending: { Self → ℕ };
+    //@ ghost symbols: { Self → specs.Layout };
     //@ ghost status: { Self → ℕ };
 
     fn write(&mut self, address: u64, value: u8)
@@ -46,18 +47,22 @@ pub trait Platform {
     //@ ensures levels { pending self.new ≡ ceiling }
     ;
 
-    fn greet(&mut self)
-    //@ requires ready { phase self.old ≡ specs.ready }
-    //@ ensures greeted { phase self.new ≡ specs.printing }
-    //@ ensures levels { pending self.new ≡ pending self.old }
+    fn layout(&self) -> Layout
+//@ requires initialized { phase self.now ≡ specs.printing }
+    //@ ensures addresses { result ≡ symbols self.now }
     ;
 
-    fn log(&mut self, section: Section)
-    //@ requires greeted { phase self.old ≡ specs.printing }
-    //@ requires remaining { 0 < pending self.old }
-    //@ requires order { specs.level section ≡ pending self.old }
-    //@ ensures progress { pending self.new + 1 ≡ pending self.old }
-    //@ ensures greeted { phase self.new ≡ specs.printing }
+    /// Submit one format string and its arguments to the console.
+    fn print(&mut self, args: crate::Arguments<'_>)
+    //@ requires state { (phase self.old ≡ specs.ready) ⊎ (phase self.old ≡ specs.printing) }
+    //@ requires active { phase self.old ≡ specs.printing → 0 < pending self.old }
+    //@ requires message { args.fmt.bytes.now ≡ specs.message (phase self.old) (pending self.old) }
+    //@ requires count { args.count ≡ specs.count (phase self.old) }
+    //@ requires first { phase self.old ≡ specs.printing → args.first ≡ specs.first (symbols self.old) (pending self.old) }
+    //@ requires second { phase self.old ≡ specs.printing → args.second ≡ specs.second (symbols self.old) (pending self.old) }
+    //@ ensures printing { phase self.new ≡ specs.printing }
+    //@ ensures levels { pending self.new ≡ specs.after_line (phase self.old) (pending self.old) }
+    //@ ensures layout { symbols self.new ≡ symbols self.old }
     ;
 
     fn report_panic(&mut self)

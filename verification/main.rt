@@ -1,9 +1,12 @@
 #![targets("x86_64-linux")]
 
+#[macro_use]
+mod platform;
+use platform::console::Arguments;
+
 pub mod hal;
 pub mod kernel;
 pub mod lang_items;
-mod platform;
 mod properties;
 
 #[total]

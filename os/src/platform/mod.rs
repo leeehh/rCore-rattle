@@ -3,15 +3,15 @@
 #[macro_use]
 mod console;
 mod lang_items;
-mod logging;
 mod qemu;
 mod sbi;
 
-use crate::hal::{Platform, Section};
+use crate::hal::{Layout, Platform};
 use core::{ops::Range, panic::PanicInfo};
 
-pub(super) use logging::ceiling;
+use log::{LevelFilter, Log, Metadata, Record};
 pub(super) use qemu::wait;
+pub(crate) use sbi::print;
 
 // Linker symbols denote endpoints. Never read the bytes at the symbols.
 unsafe extern "C" {
@@ -57,41 +57,25 @@ impl Platform for Rv64<'_> {
 
     fn init_log(&mut self, selected: u8) {
         assert!(self.unwritten.is_empty() && selected == ceiling());
-        logging::init();
+        log::set_logger(&sbi::Console).unwrap();
+        log::set_max_level(filter());
     }
 
-    fn greet(&mut self) {
-        println!("[kernel] Hello, world!");
-    }
-
-    fn log(&mut self, section: Section) {
-        match section {
-            Section::Text => log::trace!(
-                "[kernel] .text [{:p}, {:p})",
-                &raw const stext,
-                &raw const etext
+    fn layout(&self) -> Layout {
+        Layout {
+            text: (&raw const stext as u64, &raw const etext as u64),
+            rodata: (&raw const srodata as u64, &raw const erodata as u64),
+            data: (&raw const sdata as u64, &raw const edata as u64),
+            stack: (
+                &raw const boot_stack_lower_bound as u64,
+                &raw const boot_stack_top as u64,
             ),
-            Section::Rodata => log::debug!(
-                "[kernel] .rodata [{:p}, {:p})",
-                &raw const srodata,
-                &raw const erodata
-            ),
-            Section::Data => log::info!(
-                "[kernel] .data [{:p}, {:p})",
-                &raw const sdata,
-                &raw const edata
-            ),
-            Section::Stack => log::warn!(
-                "[kernel] boot_stack top=bottom={:p}, lower_bound={:p}",
-                &raw const boot_stack_top,
-                &raw const boot_stack_lower_bound
-            ),
-            Section::Bss => log::error!(
-                "[kernel] .bss [{:p}, {:p})",
-                &raw const sbss,
-                &raw const ebss
-            ),
+            bss: (&raw const sbss as u64, &raw const ebss as u64),
         }
+    }
+
+    fn print(&mut self, args: core::fmt::Arguments<'_>) {
+        print(args);
     }
 
     fn report_panic(&mut self) {
@@ -104,4 +88,32 @@ impl Platform for Rv64<'_> {
     fn request_exit(&mut self, command: u32) {
         qemu::request_exit(command);
     }
+}
+
+fn filter() -> LevelFilter {
+    match option_env!("LOG") {
+        Some("TRACE") => LevelFilter::Trace,
+        Some("DEBUG") => LevelFilter::Debug,
+        Some("INFO") => LevelFilter::Info,
+        Some("WARN") => LevelFilter::Warn,
+        Some("ERROR") => LevelFilter::Error,
+        _ => LevelFilter::Off,
+    }
+}
+
+pub(crate) fn ceiling() -> u8 {
+    filter() as u8
+}
+
+// Forward records from users of the log facade without adding any text.
+impl Log for sbi::Console {
+    fn enabled(&self, _: &Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &Record<'_>) {
+        print(*record.args());
+    }
+
+    fn flush(&self) {}
 }

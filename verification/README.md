@@ -35,23 +35,32 @@ make check-bss
 | 输入 | 验证目录下的路径 | 内容 |
 | --- | --- | --- |
 | `os/src/hal/mod.rs` | `src/hal.rt` | 平台接口、Ghost 观察量和调用契约 |
-| `os/src/kernel/mod.rs` | `src/kernel.rt` | 内核模块声明 |
+| `os/src/kernel/mod.rs` | `src/kernel.rt` | 内核模块声明、启动问候和五段日志 |
+| `os/src/platform/console.rs` | `src/platform/console.rt` | 与控制台模型放在同一个文件的公用打印宏 |
 | `os/src/kernel/{boot,bss,exit,logging,panic}.rs` | `src/kernel/*.rt` | 实际控制流、清零循环、编码、日志筛选和失败处理 |
 | `verification/{main,platform}.rt` | `src/{main,platform}.rt` | 手写的验证入口和平台模块入口 |
 | `verification/{lang_items,properties}.rt` | `src/{lang_items,properties}.rt` | Rattle 语言项和性质模块入口 |
 | `verification/platform/*.rt` | `src/platform/*.rt` | 内存、控制台和退出设备模型，保留子模块层级 |
 | `verification/properties/*.rt` | `src/properties/*.rt` | 按主题组织的组合性质与系统级性质 |
 
-`rs2rt` 将独立行 `//@` 替换为等宽空白，检查标注位置及擦除后的 Rust 语法。脚本再次使用 `--check` 核对生成树。RV64 专有的入口汇编、链接符号、MMIO、SBI、格式化及等待循环保留在部署路径。
+`rs2rt` 将独立行 `//@` 替换为等宽空白，检查标注位置及擦除后的 Rust 语法。脚本再次使用 `--check` 核对生成树。RV64 专有的入口汇编、实际链接符号、MMIO、SBI、`core::fmt` 渲染及等待循环保留在部署路径。
+
+## 公用打印宏
+
+[console.rs](../os/src/platform/console.rs) 定义 `print!` 和 `println!`。[run.py](run.py) 将这份无标注的宏定义原样追加到构建目录的 `platform/console.rt`，两条编译路径各自展开相同的调用。修改宏时只需编辑 `console.rs`。
+
+[print_boot_info](../os/src/kernel/mod.rs) 在 `with_console!(port, { ... })` 中直接调用 `println!("[kernel] Hello, world!")` 和五条带地址的 `println!`。这个作用域把输出交给当前的 `port.print`，让验证模型能检查调用顺序。RV64 的 panic 路径可以直接使用全局输出，不依赖日志初始化。
+
+部署时，Rust 的 `format_args!` 产生 `core::fmt::Arguments`，[SBI 控制台](../os/src/platform/sbi.rs) 格式化后逐字符输出。验证时，[console.rt](platform/console.rt) 将 `format_args!` 建模为格式串和实参，支持本章使用的无参数和两个 `u64` 参数两种形式。Rattle 检查格式串的字节、参数个数和地址顺序。实际十六进制渲染和设备输出由宿主测试及 QEMU 回归检查。
 
 ## 平台模型
 
-[platform.rt](platform.rt) 组装 `Model`，将各子模块的状态映射到 HAL 的 Ghost 成员，并把平台调用转发给对应模型。[验证入口](main.rt) 通过 `Model::at_boot` 获得一组初态。模型实例用相对地址 `[0, 4096)` 表示一页 BSS，默认关闭日志。入口证明只依赖 `at_boot` 契约给出的有序端点、合法阈值和初始状态。[boot::run](../os/src/kernel/boot.rs) 的证明覆盖所有满足契约的参数，包括空区间和 0 到 5 的全部日志阈值。
+[platform.rt](platform.rt) 组装 `Model`，将各子模块的状态映射到 HAL 的 Ghost 成员，并把平台调用转发给对应模型。[验证入口](main.rt) 通过 `Model::at_boot` 获得一组初态。模型实例用相对地址 `[0x14000, 0x15000)` 表示一页 BSS，默认关闭日志。入口证明只依赖 `at_boot` 契约给出的有序端点、合法阈值和初始状态。[boot::run](../os/src/kernel/boot.rs) 的证明覆盖所有满足契约的参数，包括空区间和 0 到 5 的全部日志阈值。
 
 | 子模块 | 状态和操作 |
 | --- | --- |
 | [memory.rt](platform/memory.rt) | `Memory` 维护清零游标、终点和一个任意地址的字节值。每次写入推进游标，仅在地址匹配时改变观察值。 |
-| [console.rt](platform/console.rt) | `Console` 维护初始化、问候、日志输出和 panic 报告阶段，检查下一个请求的日志级别。 |
+| [console.rt](platform/console.rt) | `Console` 维护初始化、问候、日志输出和 panic 报告阶段，检查格式串、实参和下一个应输出的日志级别。 |
 | [device.rt](platform/device.rt) | `ExitDevice` 记录是否已提交退出请求及其命令字，只允许提交一次。 |
 
 控制台的阶段始终早于 `specs.sent`。只有退出设备收到命令后，整体平台的 `phase` 才变为 `specs.sent`。
@@ -61,7 +70,7 @@ make check-bss
 [Platform](../os/src/hal/mod.rs) 的 Ghost 成员只在证明中使用。每个调用者必须满足相应的前置条件。接口约束调用次序，[平台模型](platform.rt) 的每个方法还要证明自己的实现满足后置条件。共享函数对任何满足相应契约和终止条件的实现进行证明。
 
 - **清零。** [bss::clear](../os/src/kernel/bss.rs) 接受有序的半开区间。每次写入必须位于当前游标、低于终点且值为零，调用后游标恰好前进一个字节。[循环不变式](proofs/Invariants.antt) 维护游标与偏移量的等式，并以剩余字节数证明终止。对任意给定的地址和旧字节，[cleared](specs/Lib.antt) 描述已经清零的前缀及其余位置的旧值。因此清零函数返回时，区间内为零，区间外不变。此性质限于模型中的清零操作，日志初始化随后可以修改全局变量。
-- **初始化和输出。** 只有清零完成才能初始化日志，只有初始化后才能问候。问候之后，[logging::emit](../os/src/kernel/logging.rs) 按编译时选定的阈值筛选段信息。每个输出请求必须匹配 [独立定义的段级别](specs/Lib.antt)，从阈值逐级递减到零。阈值为零时仍然问候。
+- **初始化和输出。** 只有清零完成才能初始化日志，只有初始化后才能问候。问候之后，内核通过 [logging::enabled](../os/src/kernel/logging.rs) 按阈值筛选各段。每个输出请求必须符合 [AnTT 规格](specs/Lib.antt)，包括级别、颜色、空格、换行和端点。普通段先打印下界，启动栈先打印栈顶。剩余级别从阈值逐级递减到零。阈值为零时只打印问候。
 - **正常退出。** 只有完成规定的输出才能请求 `0x5555`。[exit_word](../os/src/kernel/exit.rs) 保留三个特殊命令，其余输入的低 16 位移到高半字，低半字为 `0x3333`。发送后进入终态，不能再提交第二条命令。
 - **Panic。** [平台 panic handler](../os/src/platform/lang_items.rs) 使用独立的诊断上下文，调用 [panic::fail](../os/src/kernel/panic.rs)。该路径必须先请求报告错误，再提交 `0x13333`。这项证明从进入失败处理函数开始，不推断异常一定能转入该处理函数。
 
@@ -83,8 +92,8 @@ make check-bss
 
 ## 回归与证明边界
 
-- [反例检查](run.py) 在临时副本中改变实现，保留契约和证明。15 项改动涵盖编码、长度、漏写、写错值、重复或越界写入、跳过或推迟清零、跳过问候、日志段错误、提前或重复退出、遗漏退出和 panic 处理错误。每个反例都要求 `contracts` 成功，随后 `theorem` 在指定目标给出反例。
-- [宿主测试](tests.rs) 记录逐字节操作及所有平台请求，检查空区间、极值、日志序列和退出状态。[QEMU 测试](qemu.py) 从当次 ELF 读取符号，检查五种日志级别、未知值和关闭日志。正常路径只向 `0x100000` 发出一次 32 位 `0x5555` 写入。临时副本在问候处触发真实 panic，预期输出位置和消息，写入 `0x13333`，进程退出码为 1。
+- [反例检查](run.py) 在临时副本中改变实现，保留契约和证明。19 项改动覆盖退出编码、内存写入、初始化次序、问候、日志格式、地址选择、阈值和 panic。每项都要求 `contracts` 成功且 `theorem` 在指定目标失败。6 项输出改动还要在同一份修改过的源码上运行宿主 `normal_boot` 测试，重现输出不匹配。其余 13 项要求证明器给出具体反例。
+- [宿主测试](tests.rs) 记录逐字节操作及所有平台请求，检查初始化前的公用宏、空区间、极值、完整输出和退出状态。[QEMU 测试](qemu.py) 从当次 ELF 读取符号，检查五种日志级别、未知值和关闭日志。正常路径只向 `0x100000` 发出一次 32 位 `0x5555` 写入。临时副本在问候处触发真实 panic，预期输出位置和消息，写入 `0x13333`，进程退出码为 1。
 - [GDB 检查](bss_gdb.py) 在进入 `rust_main` 时检查栈顶并预填非零 BSS，在首个写入后记录下界前的 64 字节，在 `log::set_logger` 入口确认整个区间清零且两侧哨兵未变。所用 GDB 须支持 Python，默认命令为 `gdb-multiarch`，可用 `GDB` 覆盖。
 
 形式化结论依赖平台接口。真实运行还依赖单核独占、链接布局、栈与 BSS 分离、可写权限、日志配置映射、SBI 和设备行为。证明只覆盖发出的请求及模型中的状态变化。设备可能直接停机，若返回则由平台执行 `wfi`。没有对真实硬件调用给出终止性保证，也没有证明 Rust 2021 与 Rattle 方言完全等价或 RV64 机器码正确。

@@ -1,8 +1,9 @@
 //! RustSBI legacy console extension.
 
 use core::arch::asm;
+use core::fmt::{self, Write};
 
-pub(super) fn putchar(ch: char) {
+fn putchar(ch: char) {
     // Legacy console_putchar takes one argument in a0 and extension ID 1 in a7.
     unsafe {
         asm!(
@@ -15,4 +16,17 @@ pub(super) fn putchar(ch: char) {
             options(nostack),
         );
     }
+}
+
+pub(super) struct Console;
+
+impl Write for Console {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        text.chars().for_each(putchar);
+        Ok(())
+    }
+}
+
+pub(crate) fn print(args: fmt::Arguments<'_>) {
+    Console.write_fmt(args).unwrap();
 }

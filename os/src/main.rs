@@ -3,9 +3,12 @@
 #![no_main]
 #![deny(missing_docs, warnings)]
 
+use core::fmt::Arguments;
+
+#[macro_use]
+mod platform;
 mod hal;
 mod kernel;
-mod platform;
 
 core::arch::global_asm!(include_str!("entry.asm"));
 
