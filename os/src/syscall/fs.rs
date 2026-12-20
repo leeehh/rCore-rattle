@@ -123,7 +123,7 @@ pub fn sys_dup(fd: usize) -> isize {
     new_fd as isize
 }
 
-/// YOUR JOB: Implement fstat.
+/// The `fstat` system call is unavailable and returns `-1`.
 pub fn sys_fstat(_fd: usize, _st: *mut Stat) -> isize {
     trace!(
         "kernel:pid[{}] sys_fstat NOT IMPLEMENTED",
@@ -132,7 +132,7 @@ pub fn sys_fstat(_fd: usize, _st: *mut Stat) -> isize {
     -1
 }
 
-/// YOUR JOB: Implement linkat.
+/// The `linkat` system call is unavailable and returns `-1`.
 pub fn sys_linkat(_old_name: *const u8, _new_name: *const u8) -> isize {
     trace!(
         "kernel:pid[{}] sys_linkat NOT IMPLEMENTED",
@@ -141,7 +141,7 @@ pub fn sys_linkat(_old_name: *const u8, _new_name: *const u8) -> isize {
     -1
 }
 
-/// YOUR JOB: Implement unlinkat.
+/// The `unlinkat` system call is unavailable and returns `-1`.
 pub fn sys_unlinkat(_name: *const u8) -> isize {
     trace!(
         "kernel:pid[{}] sys_unlinkat NOT IMPLEMENTED",

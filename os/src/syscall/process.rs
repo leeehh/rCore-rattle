@@ -195,9 +195,7 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     0
 }
 
-/// mmap syscall
-///
-/// YOUR JOB: Implement mmap.
+/// The `mmap` system call is unavailable and returns `-1`.
 pub fn sys_mmap(_start: usize, _len: usize, _port: usize) -> isize {
     trace!(
         "kernel:pid[{}] sys_mmap NOT IMPLEMENTED",
@@ -206,9 +204,7 @@ pub fn sys_mmap(_start: usize, _len: usize, _port: usize) -> isize {
     -1
 }
 
-/// munmap syscall
-///
-/// YOUR JOB: Implement munmap.
+/// The `munmap` system call is unavailable and returns `-1`.
 pub fn sys_munmap(_start: usize, _len: usize) -> isize {
     trace!(
         "kernel:pid[{}] sys_munmap NOT IMPLEMENTED",
@@ -226,9 +222,7 @@ pub fn sys_munmap(_start: usize, _len: usize) -> isize {
 //     -1
 // }
 
-/// spawn syscall
-/// YOUR JOB: Implement spawn.
-/// HINT: fork + exec =/= spawn
+/// The `spawn` system call is unavailable and returns `-1`.
 pub fn sys_spawn(_path: *const u8) -> isize {
     trace!(
         "kernel:pid[{}] sys_spawn NOT IMPLEMENTED",
@@ -237,9 +231,7 @@ pub fn sys_spawn(_path: *const u8) -> isize {
     -1
 }
 
-/// set priority syscall
-///
-/// YOUR JOB: Set task priority
+/// The `set_priority` system call is unavailable and returns `-1`.
 pub fn sys_set_priority(_prio: isize) -> isize {
     trace!(
         "kernel:pid[{}] sys_set_priority NOT IMPLEMENTED",
