@@ -1,5 +1,7 @@
 # rCore · ch1-rattle
 
+本分支实现第一章。项目说明和公用框架由 `main` 维护，可用 `git show main:README.md` 查看。
+
 ## 依赖环境与工具版本
 
 | 依赖 | 环境或版本 |
@@ -13,7 +15,7 @@
 | RustSBI | `0.4.1` Prototyper Jump，仓内已包含 `bootloader/rustsbi-qemu.bin` |
 | 验证宿主 | x86_64 Linux、AVX2、Python 3、tar、Bazelisk、Rattle 及 AnTT 逻辑库 |
 | 可选 BSS 观察 | 启用 Python 支持的 gdb-multiarch，可用 `GDB` 指定命令 |
-| 标注转换 | 默认从本地 `main` 分支编译 `tools/rs2rt`，也可用 `RS2RT` 指定可执行文件 |
+| 验证框架 | 默认从本地 `main:tools` 读取驱动和转换器，也可用 `RCORE_TOOLS` 指定工具目录 |
 
 ## 构建与运行
 

@@ -1,4 +1,4 @@
-pub from Rattle.ch1.types use hal-Layout as Layout
+pub from Rattle.rcore.types use hal-Layout as Layout
 from std.List use List
 from text.TextBytes use bytes
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌

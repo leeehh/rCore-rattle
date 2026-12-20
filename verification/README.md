@@ -26,7 +26,9 @@ make check-bss
 - `make verify` 重新提取源码，依次运行 `contracts → theorem → typing → verdict --mir`。检查结果和 `ch1.mir` 保存在 `target/verification/verified/`。每次执行都会先移除对应模式下的旧产物。
 - `make dual` 执行 `build` 和 `verify`。`make check` 增加反例、宿主测试和 QEMU 回归。`make check-bss` 单独使用 GDB 观察清零过程。
 
-[run.py](run.py) 从本地 `main:tools/rs2rt` 提取并编译宿主工具，无需切换分支。`RS2RT` 可指定已有工具，`RATTLE` 默认取 PATH 中的 `rattle`，`RATTLE_ROOT` 默认指向工作区内的 `rattle/rattle`。逻辑库沿用上游 Linux 的构建清单，缺少预构建逻辑时调用 `bazel build //bazel:checked_linux_logic`。
+[run.py](run.py) 从本地 `main:tools` 一次提取 `rs2rt/` 和 `verification/`，将第一章的模块列表和反例交给公用驱动。可用 `git show main:tools/verification/driver.py` 阅读驱动。只运行 RV64 内核时，无需加载这些工具。
+
+`RCORE_TOOLS` 可指向同时包含 `rs2rt/` 和 `verification/` 的本地工具目录。`RS2RT` 可单独指定已有的转换器。`RATTLE` 默认取 PATH 中的 `rattle`，`RATTLE_ROOT` 默认指向工作区内的 `rattle/rattle`。逻辑库沿用上游 Linux 的构建清单，缺少预构建逻辑时调用 `bazel build //bazel:checked_linux_logic`。
 
 ## 提取哪些源码
 
@@ -39,7 +41,8 @@ make check-bss
 | `os/src/kernel/boot.rs` | `src/kernel/boot.rt` | 启动顺序、问候、五段日志和退出请求 |
 | `os/src/kernel/console.rs` | `src/kernel/console.rt` | 公用打印宏和当前控制台的绑定 |
 | `os/src/kernel/{bss,exit,logging,panic}.rs` | `src/kernel/*.rt` | 清零循环、编码、日志筛选和失败处理 |
-| `verification/{main,lang_items}.rt` | `src/{main,lang_items}.rt` | 验证入口和 Rattle 语言项 |
+| `verification/main.rt` | `src/main.rt` | 本章验证入口 |
+| `main:tools/verification/lang_items.rt` | `src/lang_items.rt` | 公用 Rattle 语言项 |
 | `verification/platform/mod.rt` | `src/platform.rt` | 平台模型入口 |
 | `verification/platform/{memory,console,device}.rt` | `src/platform/*.rt` | 内存、控制台和退出设备模型 |
 | `verification/properties/mod.rt` | `src/properties.rt` | 组合性质与系统级性质的模块入口 |
@@ -86,7 +89,7 @@ make check-bss
 | [panic.rt](properties/panic.rt) | 调用内核的 panic 处理流程后，退出设备收到失败命令 `0x13333`。 |
 | [exit.rt](properties/exit.rt) | 重置命令原样通过，普通状态 `0x10001` 编码为 `0x13333`。 |
 
-[语言项](lang_items.rt) 提供验证所需的最小运行支持。[Lib.antt](proofs/Lib.antt) 提供自动证明规则及检查算术失败时的 `failed_operator` 证明，后者改编自 Rattle 的 `library/core/proofs/Process.antt`，见 [Apache 2.0 许可证](proofs/LICENSE)。
+各章的 AnTT 导入统一使用 `Rattle.rcore` 命名空间。驱动将本章的 [Invariants.antt](proofs/Invariants.antt) 与 `main:tools/verification/proofs/Lib.antt` 一同交给 `theorem`。公用库提供自动证明规则和算术失败处理函数 `failed_operator` 的证明。该证明改编自 Rattle 的 `library/core/proofs/Process.antt`，Apache 2.0 许可证随库保存在 `main:tools/verification/proofs/LICENSE`。
 
 ## MIR 与外部代码
 

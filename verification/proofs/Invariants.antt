@@ -1,9 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
-from Rattle.ch1.crate.given use kernel-bss-clear-given
+from Rattle.rcore.crate.given use kernel-bss-clear-given
 from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
 from std.Path use ◌≡◌
-from Rattle.ch1.specs use cold, cleared
+from Rattle.rcore.specs use cold, cleared
 
 abbrev pub kernel-bss-clear {𝓁} : (generics : _) → kernel-bss-clear-given {𝓁, _} generics
 kernel-bss-clear generics = record {
