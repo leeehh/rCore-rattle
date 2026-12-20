@@ -147,6 +147,49 @@ fn reject_bad_member_names_and_injected_code() {
 }
 
 #[test]
+fn preserves_declarative_macros_including_nested_rules() {
+    let body = r#"macro_rules! flag { () => { true } }
+
+#[macro_export]
+macro_rules! forward {
+    ($body:block) => {{
+        macro_rules! route { ($value:expr) => { $crate::send($value) }; }
+        $body
+    }};
+    ($($args:tt)+) => { $crate::send_all!($($args)+) };
+}
+fn f() { forward!({ route!("//@ cfg!(test)"); }); }
+fn keep_operators() { m!(x + !flag, (y) * !z, $name!()); }
+macro_rules! sum { ($x:expr, $y:expr) => { ($x) + !$y }; }
+macro_rules! different { ($a:expr, $b:expr) => { $a != $b }; }
+macro_rules! invert_all { ($($x:expr),*) => { [$( !$x ),*] }; }
+"#;
+    assert_eq!(checked(body), format!("    #![dialect(Rust)]\n{body}"));
+}
+
+#[test]
+fn reject_hidden_attributes_annotations_and_macros() {
+    for template in [
+        "#[cfg(test)] fn f() {}",
+        r#"#[path = "file.rs"] mod hidden;"#,
+        "#[$name] fn f() {}",
+        "cfg!(test)",
+        r#"outer!(r#env!("APP"))"#,
+        "use core::include as load;",
+        r#"macro_rules! nested { () => { include_str!("input") } }"#,
+        "$name!()",
+        "$crate::$name /* comment */ !()",
+        "\n//@ prove! { 1 ≡ 1 };\n",
+    ] {
+        rejects(&format!(
+            "macro_rules! m {{ ($name:ident) => {{ {template} }} }}"
+        ));
+    }
+    rejects("macro_rules! m { ($($name:tt)+) => { $($name)+!() } }");
+    rejects("macro m() { true }");
+}
+
+#[test]
 fn allow_only_test_configuration() {
     checked("#[cfg ( test )]\nmod tests { #[test] fn run() {} }");
     checked("const TEXT: &str = \"cfg!(unix) #[cfg_attr(test, inline)]\";");
@@ -166,7 +209,6 @@ fn allow_only_test_configuration() {
         r#"const E: &str = env!("APP");"#,
         r#"fn f() -> bool { file!().ends_with(".rs") }"#,
         "use core::module_path as caller;",
-        "macro_rules! flag { () => { true } }",
         "include!(\"other.rs\");",
         "#[path = \"other.rs\"] mod hidden;",
         "#[total] fn f() {}",

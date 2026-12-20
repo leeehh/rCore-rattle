@@ -5,7 +5,8 @@ mod annotation;
 
 use annotation::Kind;
 use ra_ap_syntax::{
-    AstNode, Edition, SourceFile, SyntaxKind as K, SyntaxNode, SyntaxToken, WalkEvent, ast,
+    AstNode, Direction, Edition, SourceFile, SyntaxKind as K, SyntaxNode, SyntaxToken, WalkEvent,
+    algo, ast,
 };
 use std::ops::Range;
 
@@ -28,6 +29,27 @@ fn code(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
     node.descendants_with_tokens()
         .filter_map(|e| e.into_token())
         .filter(|t| !t.kind().is_trivia())
+}
+
+// A macro name supplied by a capture or repetition evades the static name
+// check below. Treat a token group such as $(...)* as one possible callee.
+fn computed_macro(bang: &SyntaxToken) -> bool {
+    let prev = |e| algo::non_trivia_sibling(e, Direction::Prev);
+    let Some(before) = prev(bang.clone().into()) else {
+        return false;
+    };
+    let name = match before.kind() {
+        K::PLUS | K::STAR | K::QUESTION => prev(before).filter(|e| e.kind() == K::TOKEN_TREE),
+        _ => Some(before),
+    };
+    // Only the right side of a macro_rules! arm substitutes metavariables.
+    name.and_then(prev).is_some_and(|e| e.kind() == K::DOLLAR)
+        && bang.parent_ancestors().any(|tree| {
+            tree.parent()
+                .and_then(|p| p.parent())
+                .is_some_and(|p| p.kind() == K::MACRO_RULES)
+                && prev(tree.into()).is_some_and(|e| e.kind() == K::R_ANGLE)
+        })
 }
 
 // A cfg hidden in an opaque token tree is still a condition. Recognize the
@@ -56,8 +78,8 @@ fn check_source(root: &SyntaxNode, src: &str) -> Result<(), String> {
                     _ => {}
                 }
             }
-            K::MACRO_DEF | K::MACRO_RULES => {
-                return Err(error("macro definitions are unsupported in shared sources"));
+            K::MACRO_DEF => {
+                return Err(error("only macro_rules! definitions are supported"));
             }
             _ => {}
         }
@@ -67,6 +89,18 @@ fn check_source(root: &SyntaxNode, src: &str) -> Result<(), String> {
         let error = |msg: &str| diagnostic(src, t.text_range().start().into(), msg);
         if matches!(t.text(), "requires" | "ensures" | "ghost" | "gen") {
             return Err(error("reserved Rattle identifier in Rust source"));
+        }
+        // Attributes inside token trees are invisible to the AST checks above.
+        if t.parent().is_some_and(|p| p.kind() == K::TOKEN_TREE) {
+            if t.kind() == K::POUND {
+                return Err(error("attributes in macro token trees are unsupported"));
+            }
+            if t.kind() == K::BANG
+                && computed_macro(&t)
+                && tokens.peek().is_some_and(|next| next.kind() != K::EQ)
+            {
+                return Err(error("dynamic macro calls are unsupported"));
+            }
         }
         let name = t.text().trim_start_matches("r#");
         // Check imports too: an alias can otherwise hide an include!
@@ -221,6 +255,13 @@ pub fn convert(src: &str) -> Result<String, String> {
             tokens.push(t);
         } else if t.kind() == K::COMMENT && t.text().starts_with("//@") {
             let r: Range<usize> = t.text_range().into();
+            if t.parent().is_some_and(|p| p.kind() == K::TOKEN_TREE) {
+                return Err(diagnostic(
+                    src,
+                    r.start,
+                    "annotations in macro token trees are unsupported",
+                ));
+            }
             let prefix = src[..r.start].rsplit('\n').next().unwrap();
             if !prefix.bytes().all(|b| matches!(b, b' ' | b'\t')) {
                 return Err(diagnostic(src, r.start, "//@ must start a standalone line"));
