@@ -1,7 +1,6 @@
 # Build output and generated kernel files
 target/
 Cargo.lock
-/os/src/link_app.S
 /os/last-*
 /os/.gdb_history
 /os/virt.out
