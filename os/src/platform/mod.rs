@@ -1,7 +1,5 @@
 //! RV64 operations at the boundary of the shared kernel.
 
-#[macro_use]
-mod console;
 mod lang_items;
 mod qemu;
 mod sbi;

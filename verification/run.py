@@ -82,9 +82,6 @@ def generate(tool, source, out):
             dest = src / module.relative_to(HERE)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(module, dest)
-    # Expand the same macros with the verification model's format_args!.
-    with (src / "platform/console.rt").open("a") as console:
-        console.write("\n" + (source / "platform/console.rs").read_text())
     return src / "main.rt"
 
 
@@ -182,8 +179,6 @@ def check_mutations(tool, logic):
             source = Path(tmp) / "os/src"
             for name in MODULES:
                 shutil.copytree(SOURCE / name, source / name)
-            (source / "platform").mkdir()
-            shutil.copyfile(SOURCE / "platform/console.rs", source / "platform/console.rs")
             path = source / "kernel" / file
             text = path.read_text()
             if text.count(original) != 1:

@@ -1,9 +1,10 @@
-// Common rCore console macros. The default output also works during panic.
+//@ #![dialect(Rust)]
+//! Console macros shared by the kernel and the verification build.
 
 // Use the global console unless the caller has a platform handle in scope.
 macro_rules! console_out {
     ($args:expr) => {
-        $crate::platform::print($args)
+        $crate::print_global($args)
     };
 }
 

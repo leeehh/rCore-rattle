@@ -1,15 +1,14 @@
 //! Run the kernel's production control flow against an observable host device.
-#[macro_use]
-#[path = "../os/src/platform/console.rs"]
-mod console;
 #[path = "../os/src/hal/mod.rs"]
 mod hal;
+#[macro_use]
 #[path = "../os/src/kernel/mod.rs"]
 mod kernel;
 
 use core::fmt::Arguments;
 use hal::{Layout, Platform};
 use kernel::{boot, bss, exit, logging};
+use platform::print as print_global;
 
 // The default console is available before a kernel port has been selected.
 mod platform {

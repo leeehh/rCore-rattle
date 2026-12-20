@@ -4,11 +4,12 @@
 #![deny(missing_docs, warnings)]
 
 use core::fmt::Arguments;
+use platform::print as print_global;
 
-#[macro_use]
-mod platform;
 mod hal;
+#[macro_use]
 mod kernel;
+mod platform;
 
 core::arch::global_asm!(include_str!("entry.asm"));
 

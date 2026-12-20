@@ -36,7 +36,7 @@ make check-bss
 | --- | --- | --- |
 | `os/src/hal/mod.rs` | `src/hal.rt` | 平台接口、Ghost 观察量和调用契约 |
 | `os/src/kernel/mod.rs` | `src/kernel.rt` | 内核模块声明、启动问候和五段日志 |
-| `os/src/platform/console.rs` | `src/platform/console.rt` | 与控制台模型放在同一个文件的公用打印宏 |
+| `os/src/kernel/console.rs` | `src/kernel/console.rt` | 公用打印宏和当前控制台的绑定 |
 | `os/src/kernel/{boot,bss,exit,logging,panic}.rs` | `src/kernel/*.rt` | 实际控制流、清零循环、编码、日志筛选和失败处理 |
 | `verification/{main,platform}.rt` | `src/{main,platform}.rt` | 手写的验证入口和平台模块入口 |
 | `verification/{lang_items,properties}.rt` | `src/{lang_items,properties}.rt` | Rattle 语言项和性质模块入口 |
@@ -47,7 +47,7 @@ make check-bss
 
 ## 公用打印宏
 
-[console.rs](../os/src/platform/console.rs) 定义 `print!` 和 `println!`。[run.py](run.py) 将这份无标注的宏定义原样追加到构建目录的 `platform/console.rt`，两条编译路径各自展开相同的调用。修改宏时只需编辑 `console.rs`。
+[kernel/console.rs](../os/src/kernel/console.rs) 定义 `print!` 和 `println!`。`rs2rt` 随整个 `kernel/` 将它转换为 `kernel/console.rt`，Rust 和 Rattle 分别展开宏。验证构建只从 `os/src/` 读取 `kernel/` 和 `hal/`。平台模型由 `verification/platform/` 独立提供。
 
 [print_boot_info](../os/src/kernel/mod.rs) 在 `with_console!(port, { ... })` 中直接调用 `println!("[kernel] Hello, world!")` 和五条带地址的 `println!`。这个作用域把输出交给当前的 `port.print`，让验证模型能检查调用顺序。RV64 的 panic 路径可以直接使用全局输出，不依赖日志初始化。
 
