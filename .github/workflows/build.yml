@@ -4,7 +4,6 @@ on: [push]
 
 env:
   CARGO_TERM_COLOR: always
-  rust_toolchain: nightly
 
 jobs:
   build-doc:
@@ -15,6 +14,7 @@ jobs:
       - name: Build doc
         run: |
           git clone https://github.com/LearningOS/rCore-Tutorial-Test.git user
+          git -C user apply ../scripts/user-nightly.patch
           cd os
           make
           cargo doc --no-deps --verbose

@@ -1,0 +1,395 @@
+diff --git a/rust-toolchain.toml b/rust-toolchain.toml
+--- a/rust-toolchain.toml
++++ b/rust-toolchain.toml
+@@ -1,5 +1,5 @@
+ [toolchain]
+ profile = "minimal"
+-# use the nightly version of the last stable toolchain, see <https://forge.rust-lang.org/>
+-channel = "nightly-2024-05-02"
++channel = "nightly-2026-08-15"
+ components = ["rust-src", "llvm-tools-preview", "rustfmt", "clippy"]
++targets = ["riscv64gc-unknown-none-elf"]
+diff --git a/src/bin/ch7b_pipe_large_test.rs b/src/bin/ch7b_pipe_large_test.rs
+--- a/src/bin/ch7b_pipe_large_test.rs
++++ b/src/bin/ch7b_pipe_large_test.rs
+@@ -8,5 +8,5 @@ extern crate alloc;
+
+ use alloc::format;
+-use user_lib::{close, fork, get_time, pipe, read, wait, write,getpid};
++use user_lib::{close, fork, getpid, pipe, read, wait, write};
+
+ const LENGTH: usize = 3000;
+diff --git a/src/bin/ch7b_sig_simple.rs b/src/bin/ch7b_sig_simple.rs
+--- a/src/bin/ch7b_sig_simple.rs
++++ b/src/bin/ch7b_sig_simple.rs
+@@ -15,5 +15,5 @@ pub fn main() -> i32 {
+     let mut new = SignalAction::default();
+     let mut old = SignalAction::default();
+-    new.handler = func as usize;
++    new.handler = func as *const () as usize;
+
+     println!("signal_simple: sigaction");
+diff --git a/src/bin/ch7b_sig_simple2.rs b/src/bin/ch7b_sig_simple2.rs
+--- a/src/bin/ch7b_sig_simple2.rs
++++ b/src/bin/ch7b_sig_simple2.rs
+@@ -17,5 +17,5 @@ pub fn main() -> i32 {
+         let mut new = SignalAction::default();
+         let mut old = SignalAction::default();
+-        new.handler = func as usize;
++        new.handler = func as *const () as usize;
+
+         println!("signal_simple2: child sigaction");
+diff --git a/src/bin/ch7b_sig_tests.rs b/src/bin/ch7b_sig_tests.rs
+--- a/src/bin/ch7b_sig_tests.rs
++++ b/src/bin/ch7b_sig_tests.rs
+@@ -14,5 +14,5 @@ fn user_sig_test_failsignum() {
+     let mut new = SignalAction::default();
+     let mut old = SignalAction::default();
+-    new.handler = func as usize;
++    new.handler = func as *const () as usize;
+     if sigaction(50, Some(&new), Some(&mut old)) >= 0 {
+         panic!("Wrong sigaction but successed!");
+@@ -23,5 +23,5 @@ fn user_sig_test_kill() {
+     let mut new = SignalAction::default();
+     let mut old = SignalAction::default();
+-    new.handler = func as usize;
++    new.handler = func as *const () as usize;
+
+     if sigaction(SIGUSR1, Some(&new), Some(&mut old)) < 0 {
+@@ -39,5 +39,5 @@ fn user_sig_test_multiprocsignals() {
+         let mut new = SignalAction::default();
+         let mut old = SignalAction::default();
+-        new.handler = func as usize;
++        new.handler = func as *const () as usize;
+         if sigaction(SIGUSR1, Some(&new), Some(&mut old)) < 0 {
+             panic!("Sigaction failed!");
+@@ -57,5 +57,5 @@ fn user_sig_test_restore() {
+     let mut old = SignalAction::default();
+     let mut old2 = SignalAction::default();
+-    new.handler = func as usize;
++    new.handler = func as *const () as usize;
+
+     if sigaction(SIGUSR1, Some(&new), Some(&mut old)) < 0 {
+@@ -98,5 +98,5 @@ fn kernel_sig_test_failignorekill() {
+     let mut new = SignalAction::default();
+     let mut old = SignalAction::default();
+-    new.handler = func as usize;
++    new.handler = func as *const () as usize;
+
+     if sigaction(9, Some(&new), Some(&mut old)) >= 0 {
+@@ -123,5 +123,5 @@ fn final_sig_test() {
+     let mut new = SignalAction::default();
+     let mut old = SignalAction::default();
+-    new.handler = func as usize;
++    new.handler = func as *const () as usize;
+
+     let mut pipe_fd = [0usize; 2];
+diff --git a/src/bin/ch8_deadlock_sem1.rs b/src/bin/ch8_deadlock_sem1.rs
+--- a/src/bin/ch8_deadlock_sem1.rs
++++ b/src/bin/ch8_deadlock_sem1.rs
+@@ -84,5 +84,5 @@ pub fn main() -> i32 {
+
+     for i in 0..THREAD_N {
+-        tids[i] = thread_create(deadlock_test as usize, 0) as usize;
++        tids[i] = thread_create(deadlock_test as *const () as usize, 0) as usize;
+     }
+
+diff --git a/src/bin/ch8_deadlock_sem2.rs b/src/bin/ch8_deadlock_sem2.rs
+--- a/src/bin/ch8_deadlock_sem2.rs
++++ b/src/bin/ch8_deadlock_sem2.rs
+@@ -56,5 +56,5 @@ pub fn main() -> i32 {
+
+     for i in 0..THREAD_N {
+-        tids[i] = thread_create(deadlock_test as usize, 0) as usize;
++        tids[i] = thread_create(deadlock_test as *const () as usize, 0) as usize;
+     }
+
+diff --git a/src/bin/ch8b_mpsc_sem.rs b/src/bin/ch8b_mpsc_sem.rs
+--- a/src/bin/ch8b_mpsc_sem.rs
++++ b/src/bin/ch8b_mpsc_sem.rs
+@@ -60,9 +60,9 @@ pub fn main() -> i32 {
+     for i in 0..PRODUCER_COUNT {
+         threads.push(thread_create(
+-            producer as usize,
++            producer as *const () as usize,
+             &ids.as_slice()[i] as *const _ as usize,
+         ));
+     }
+-    threads.push(thread_create(consumer as usize, 0));
++    threads.push(thread_create(consumer as *const () as usize, 0));
+     // wait for all threads to complete
+     for thread in threads.iter() {
+diff --git a/src/bin/ch8b_phil_din_mutex.rs b/src/bin/ch8b_phil_din_mutex.rs
+--- a/src/bin/ch8b_phil_din_mutex.rs
++++ b/src/bin/ch8b_phil_din_mutex.rs
+@@ -73,5 +73,5 @@ pub fn main() -> i32 {
+         assert_eq!(mutex_blocking_create(), i as isize);
+         v.push(thread_create(
+-            philosopher_dining_problem as usize,
++            philosopher_dining_problem as *const () as usize,
+             &ids.as_slice()[i] as *const _ as usize,
+         ));
+diff --git a/src/bin/ch8b_race_adder.rs b/src/bin/ch8b_race_adder.rs
+--- a/src/bin/ch8b_race_adder.rs
++++ b/src/bin/ch8b_race_adder.rs
+@@ -16,5 +16,5 @@ unsafe fn f() -> ! {
+     let mut t = 2usize;
+     for _ in 0..PER_THREAD {
+-        let a = &mut A as *mut usize;
++        let a = &raw mut A;
+         let cur = a.read_volatile();
+         for _ in 0..500 {
+@@ -31,5 +31,5 @@ pub fn main() -> i32 {
+     let mut v = Vec::new();
+     for _ in 0..THREAD_COUNT {
+-        v.push(thread_create(f as usize, 0) as usize);
++        v.push(thread_create(f as *const () as usize, 0) as usize);
+     }
+     let mut time_cost = Vec::new();
+diff --git a/src/bin/ch8b_race_adder_atomic.rs b/src/bin/ch8b_race_adder_atomic.rs
+--- a/src/bin/ch8b_race_adder_atomic.rs
++++ b/src/bin/ch8b_race_adder_atomic.rs
+@@ -24,5 +24,5 @@ unsafe fn f() -> ! {
+             yield_();
+         }
+-        let a = &mut A as *mut usize;
++        let a = &raw mut A;
+         let cur = a.read_volatile();
+         for _ in 0..500 {
+@@ -40,5 +40,5 @@ pub fn main() -> i32 {
+     let mut v = Vec::new();
+     for _ in 0..THREAD_COUNT {
+-        v.push(thread_create(f as usize, 0) as usize);
++        v.push(thread_create(f as *const () as usize, 0) as usize);
+     }
+     let mut time_cost = Vec::new();
+diff --git a/src/bin/ch8b_race_adder_loop.rs b/src/bin/ch8b_race_adder_loop.rs
+--- a/src/bin/ch8b_race_adder_loop.rs
++++ b/src/bin/ch8b_race_adder_loop.rs
+@@ -22,5 +22,5 @@ unsafe fn f() -> ! {
+         OCCUPIED = true;
+         // enter critical section
+-        let a = &mut A as *mut usize;
++        let a = &raw mut A;
+         let cur = a.read_volatile();
+         for _ in 0..500 {
+@@ -40,5 +40,5 @@ pub fn main() -> i32 {
+     let mut v = Vec::new();
+     for _ in 0..THREAD_COUNT {
+-        v.push(thread_create(f as usize, 0) as usize);
++        v.push(thread_create(f as *const () as usize, 0) as usize);
+     }
+     let mut time_cost = Vec::new();
+diff --git a/src/bin/ch8b_race_adder_mutex_spin.rs b/src/bin/ch8b_race_adder_mutex_spin.rs
+--- a/src/bin/ch8b_race_adder_mutex_spin.rs
++++ b/src/bin/ch8b_race_adder_mutex_spin.rs
+@@ -18,5 +18,5 @@ unsafe fn f() -> ! {
+     for _ in 0..PER_THREAD {
+         mutex_lock(0);
+-        let a = &mut A as *mut usize;
++        let a = &raw mut A;
+         let cur = a.read_volatile();
+         for _ in 0..500 {
+@@ -35,5 +35,5 @@ pub fn main() -> i32 {
+     let mut v = Vec::new();
+     for _ in 0..THREAD_COUNT {
+-        v.push(thread_create(f as usize, 0) as usize);
++        v.push(thread_create(f as *const () as usize, 0) as usize);
+     }
+     let mut time_cost = Vec::new();
+diff --git a/src/bin/ch8b_stackful_coroutine.rs b/src/bin/ch8b_stackful_coroutine.rs
+--- a/src/bin/ch8b_stackful_coroutine.rs
++++ b/src/bin/ch8b_stackful_coroutine.rs
+@@ -4,5 +4,4 @@
+ #![no_std]
+ #![no_main]
+-#![feature(naked_functions)]
+
+ extern crate alloc;
+@@ -12,5 +11,5 @@ extern crate user_lib;
+ use alloc::vec;
+ use alloc::vec::Vec;
+-use core::arch::asm;
++use core::arch::naked_asm;
+
+ use user_lib::exit;
+@@ -34,5 +33,4 @@ enum State {
+
+ struct Task {
+-    id: usize,
+     stack: Vec<u8>,
+     ctx: TaskContext,
+@@ -62,10 +60,9 @@ pub struct TaskContext {
+
+ impl Task {
+-    fn new(id: usize) -> Self {
++    fn new() -> Self {
+         // We initialize each task here and allocate the stack. This is not neccesary,
+         // we can allocate memory for it later, but it keeps complexity down and lets us focus on more interesting parts
+         // to do it here. The important part is that once allocated it MUST NOT move in memory.
+         Task {
+-            id,
+             stack: vec![0_u8; DEFAULT_STACK_SIZE],
+             ctx: TaskContext::default(),
+@@ -79,5 +76,4 @@ impl Runtime {
+         // This will be our base task, which will be initialized in the `running` state
+         let base_task = Task {
+-            id: 0,
+             stack: vec![0_u8; DEFAULT_STACK_SIZE],
+             ctx: TaskContext::default(),
+@@ -87,5 +83,5 @@ impl Runtime {
+         // We initialize the rest of our tasks.
+         let mut tasks = vec![base_task];
+-        let mut available_tasks: Vec<Task> = (1..MAX_TASKS).map(|i| Task::new(i)).collect();
++        let mut available_tasks: Vec<Task> = (1..MAX_TASKS).map(|_| Task::new()).collect();
+         tasks.append(&mut available_tasks);
+
+@@ -194,6 +190,6 @@ impl Runtime {
+             let s_ptr = (s_ptr as usize & !7) as *mut u8;
+
+-            available.ctx.x1 = guard as u64; //ctx.x1  is old return address
+-            available.ctx.nx1 = f as u64; //ctx.nx2 is new return address
++            available.ctx.x1 = guard as *const () as u64; //ctx.x1  is old return address
++            available.ctx.nx1 = f as *const () as u64; //ctx.nx2 is new return address
+             available.ctx.x2 = s_ptr.offset(-32) as u64; //cxt.x2 is sp
+         }
+@@ -244,5 +240,5 @@ pub fn yield_task() {
+ /// for the `asm` macro, but we should make it explicit anyway.
+ ///
+-/// One last important part (it will not work without this) is the #[naked] attribute. Basically this lets us have full
++/// One last important part (it will not work without this) is the #[unsafe(naked)] attribute. Basically this lets us have full
+ /// control over the stack layout since normal functions has a prologue-and epilogue added by the
+ /// compiler that will cause trouble for us. We avoid this by marking the funtion as "Naked".
+@@ -255,9 +251,9 @@ pub fn yield_task() {
+ /// see: https://doc.rust-lang.org/nightly/reference/inline-assembly.html
+ /// see: https://doc.rust-lang.org/nightly/rust-by-example/unsafe/asm.html
+-#[naked]
++#[unsafe(naked)]
+ #[no_mangle]
+-unsafe fn switch(old: *mut TaskContext, new: *const TaskContext) {
++unsafe extern "C" fn switch(old: *mut TaskContext, new: *const TaskContext) {
+     // a0: _old, a1: _new
+-    asm!(
++    naked_asm!(
+         "
+         sd x1, 0x00(a0)
+@@ -294,6 +290,5 @@ unsafe fn switch(old: *mut TaskContext, new: *const TaskContext) {
+
+         jr t0
+-    ",
+-        options(noreturn)
++    "
+     );
+ }
+diff --git a/src/bin/ch8b_sync_sem.rs b/src/bin/ch8b_sync_sem.rs
+--- a/src/bin/ch8b_sync_sem.rs
++++ b/src/bin/ch8b_sync_sem.rs
+@@ -34,6 +34,6 @@ pub fn main() -> i32 {
+     // create threads
+     let threads = vec![
+-        thread_create(first as usize, 0),
+-        thread_create(second as usize, 0),
++        thread_create(first as *const () as usize, 0),
++        thread_create(second as *const () as usize, 0),
+     ];
+     // wait for all threads to complete
+diff --git a/src/bin/ch8b_test_condvar.rs b/src/bin/ch8b_test_condvar.rs
+--- a/src/bin/ch8b_test_condvar.rs
++++ b/src/bin/ch8b_test_condvar.rs
+@@ -33,9 +33,9 @@ unsafe fn second() -> ! {
+     mutex_lock(MUTEX_ID);
+     while A == 0 {
+-        println!("Second: A is {}", A);
++        println!("Second: A is {}", { A });
+         condvar_wait(CONDVAR_ID, MUTEX_ID);
+     }
+     mutex_unlock(MUTEX_ID);
+-    println!("A is {}, Second can work now", A);
++    println!("A is {}, Second can work now", { A });
+     exit(0)
+ }
+@@ -48,6 +48,6 @@ pub fn main() -> i32 {
+     // create threads
+     let threads = vec![
+-        thread_create(first as usize, 0),
+-        thread_create(second as usize, 0),
++        thread_create(first as *const () as usize, 0),
++        thread_create(second as *const () as usize, 0),
+     ];
+     // wait for all threads to complete
+diff --git a/src/bin/ch8b_threads.rs b/src/bin/ch8b_threads.rs
+--- a/src/bin/ch8b_threads.rs
++++ b/src/bin/ch8b_threads.rs
+@@ -48,7 +48,7 @@ pub fn thread_c() -> ! {
+ pub fn main() -> i32 {
+     let v = vec![
+-        thread_create(thread_a as usize, 0),
+-        thread_create(thread_b as usize, 0),
+-        thread_create(thread_c as usize, 0),
++        thread_create(thread_a as *const () as usize, 0),
++        thread_create(thread_b as *const () as usize, 0),
++        thread_create(thread_c as *const () as usize, 0),
+     ];
+     for tid in v.iter() {
+diff --git a/src/bin/ch8b_threads_arg.rs b/src/bin/ch8b_threads_arg.rs
+--- a/src/bin/ch8b_threads_arg.rs
++++ b/src/bin/ch8b_threads_arg.rs
+@@ -32,5 +32,5 @@ pub fn main() -> i32 {
+     for arg in args.iter() {
+         v.push(thread_create(
+-            thread_print as usize,
++            thread_print as *const () as usize,
+             arg as *const _ as usize,
+         ));
+diff --git a/src/console.rs b/src/console.rs
+--- a/src/console.rs
++++ b/src/console.rs
+@@ -53,5 +53,5 @@ pub fn print(args: fmt::Arguments) {
+ macro_rules! print {
+     ($fmt: literal $(, $($arg: tt)+)?) => {
+-        $crate::console::print(format_args!($fmt $(, $($arg)+)?));
++        $crate::console::print(format_args!($fmt $(, $($arg)+)?))
+     }
+ }
+@@ -60,5 +60,5 @@ macro_rules! print {
+ macro_rules! println {
+     ($fmt: literal $(, $($arg: tt)+)?) => {
+-        $crate::console::print(format_args!(concat!($fmt, "\n") $(, $($arg)+)?));
++        $crate::console::print(format_args!(concat!($fmt, "\n") $(, $($arg)+)?))
+     }
+ }
+diff --git a/src/lang_items.rs b/src/lang_items.rs
+--- a/src/lang_items.rs
++++ b/src/lang_items.rs
+@@ -3,5 +3,5 @@ use crate::exit;
+ #[panic_handler]
+ fn panic_handler(panic_info: &core::panic::PanicInfo) -> ! {
+-    let err = panic_info.message().unwrap();
++    let err = panic_info.message();
+     if let Some(location) = panic_info.location() {
+         println!(
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,5 +1,4 @@
+ #![no_std]
+ #![feature(linkage)]
+-#![feature(panic_info_message)]
+ #![feature(alloc_error_handler)]
+
+@@ -38,6 +37,6 @@ fn clear_bss() {
+     unsafe {
+         core::slice::from_raw_parts_mut(
+-            start_bss as usize as *mut u8,
+-            end_bss as usize - start_bss as usize,
++            start_bss as *mut u8,
++            end_bss as *const () as usize - start_bss as *const () as usize,
+         )
+         .fill(0);
+@@ -51,5 +50,5 @@ pub extern "C" fn _start(argc: usize, argv: usize) -> ! {
+     unsafe {
+         HEAP.lock()
+-            .init(HEAP_SPACE.as_ptr() as usize, USER_HEAP_SIZE);
++            .init((&raw mut HEAP_SPACE) as usize, USER_HEAP_SIZE);
+     }
+     let mut v: Vec<&'static str> = Vec::new();

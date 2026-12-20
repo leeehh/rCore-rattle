@@ -9,10 +9,6 @@ os/src/link_app.S
 os/last-*
 os/Cargo.lock
 os/.gdb_history
-user/build
-user/target/*
-user/.idea/*
-user/Cargo.lock
 easy-fs/Cargo.lock
 easy-fs/target/*
 easy-fs-fuse/Cargo.lock
@@ -51,3 +47,6 @@ __pycache__/
 !/.ai/submissions/
 !/.ai/submissions/**
 # <<< course-tool records
+
+# Independent checkout of the user programs for ch2 through ch8.
+/user/
