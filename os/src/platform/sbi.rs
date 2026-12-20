@@ -2,7 +2,7 @@
 
 use core::arch::asm;
 
-pub fn putchar(ch: char) {
+pub(super) fn putchar(ch: char) {
     // Legacy console_putchar takes one argument in a0 and extension ID 1 in a7.
     unsafe {
         asm!(

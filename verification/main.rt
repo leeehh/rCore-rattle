@@ -1,6 +1,8 @@
 #![targets("x86_64-linux")]
 
-pub mod shared;
+pub mod hal;
+pub mod kernel;
+mod platform;
 
 // Only the language items needed by the shared Rust dialect. The checked
 // arithmetic failure path aborts. Its implementation is proved in proofs/.
@@ -21,24 +23,48 @@ pub fn failed_operator(reason: u8) -> !
     abort()
 }
 
+// Check the composition with the platform model for any valid boot inputs.
+// The same generic kernel is instantiated with the RV64 port in os/src/main.rs.
+#[total]
+fn check_boot(start: u64, end: u64, ceiling: u8)
+    requires { (start ≤ end) × (ceiling ≤ 5) }
+{
+    let mut board = platform::Model {
+        cursor: start, end, address: start, value: 255, stage: 0, remaining: ceiling, command: 0,
+    };
+    kernel::boot::run(&mut board, start, end, ceiling);
+    prove! { board.stage ≡ specs.sent × board.command ≡ 0x5555 };
+}
+
+// Observe the memory exactly at completion of the clear, before the logger
+// can use any globals. Both the address and the old byte are unrestricted.
+#[total]
+fn check_memory(start: u64, end: u64, address: u64, value: u8)
+    requires { start ≤ end }
+{
+    let mut board = platform::Model {
+        cursor: start, end, address, value, stage: 0, remaining: 0, command: 0,
+    };
+    kernel::bss::clear(&mut board, start, end);
+    prove! { start ≤ address → address < end → board.value ≡ 0 };
+    prove! { address < start → board.value ≡ value };
+    prove! { end ≤ address → board.value ≡ value };
+}
+
 #[total]
 fn main() {
-    use shared::{boot, bss, exit};
+    check_memory(4096, 8192, 8191, 255);
+    check_memory(4096, 8192, 8192, 255);
+    check_boot(4096, 8192, 5);
+    check_boot(4096, 4096, 0);
 
-    let (actions, status) = boot::plan();
-    prove! { actions ≡ specs.order };
-    let success = exit::exit_word(status);
-    let failure = exit::exit_word(exit::FAILURE);
-    let reset = exit::exit_word(exit::RESET);
-    let ordinary = exit::exit_word(0x10001);
-    prove! { success ≡ 0x5555 × failure ≡ 0x1_3333 × reset ≡ 0x7777 × ordinary ≡ failure };
+    let mut fault = platform::Model {
+        cursor: 0, end: 0, address: 0, value: 0, stage: 0, remaining: 0, command: 0,
+    };
+    kernel::panic::fail(&mut fault);
+    prove! { fault.stage ≡ specs.sent × fault.command ≡ 0x1_3333 };
 
-    let off = boot::enabled(1, 0);
-    let trace = boot::enabled(5, 5);
-    prove! { off ≡ false × trace ≡ true };
-
-    let count = bss::clear_len(4096, 8192);
-    let last = bss::byte_at(4096, 8192, 4095);
-    let empty = bss::clear_len(4096, 4096);
-    prove! { count ≡ 4096 × last ≡ 8191 × empty ≡ 0 };
+    let reset = kernel::exit::exit_word(kernel::exit::RESET);
+    let ordinary = kernel::exit::exit_word(0x10001);
+    prove! { reset ≡ 0x7777 × ordinary ≡ 0x1_3333 };
 }

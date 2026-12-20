@@ -12,15 +12,23 @@ IMAGE = ELF.with_suffix(".bin")
 LEVELS = ["ERROR", "WARN", "INFO", "DEBUG", "TRACE"]
 
 
-def expected(level):
-    nm = subprocess.check_output(["rust-nm", ELF], cwd=OS, text=True)
+def kernel_symbols():
+    nm = subprocess.check_output(["rust-nm", "-C", ELF], cwd=OS, text=True)
     symbols = {name: int(address, 16) for address, name in
-               re.findall(r"^([0-9a-f]+) . (\w+)$", nm, re.M)}
+               re.findall(r"^([0-9a-f]+) . ([\w:]+)$", nm, re.M)}
     top = symbols["boot_stack_top"]
     bottom = symbols["boot_stack_lower_bound"]
     if not (symbols["_start"] == 0x80200000 and top - bottom == 65536
             and top <= symbols["sbss"] < symbols["ebss"]):
         raise SystemExit("Bad ELF entry, stack or BSS bounds")
+
+    return symbols
+
+
+def expected(level):
+    symbols = kernel_symbols()
+    top = symbols["boot_stack_top"]
+    bottom = symbols["boot_stack_lower_bound"]
 
     def region(name):
         return f".{name} [{symbols['s' + name]:#x}, {symbols['e' + name]:#x})"
@@ -40,12 +48,15 @@ def expected(level):
     return lines
 
 
+def qemu_command(image):
+    return ["qemu-system-riscv64", "-machine", "virt", "-nographic",
+            "-bios", "../bootloader/rustsbi-qemu.bin",
+            "-device", f"loader,file={image},addr=0x80200000"]
+
+
 def boot(image):
     result = subprocess.run(
-        ["qemu-system-riscv64", "-machine", "virt", "-nographic",
-         "-bios", "../bootloader/rustsbi-qemu.bin",
-         "-device", f"loader,file={image},addr=0x80200000",
-         "-trace", "enable=memory_region_ops_write"],
+        [*qemu_command(image), "-trace", "enable=memory_region_ops_write"],
         cwd=OS, timeout=15, text=True, capture_output=True,
     )
     output = [line for line in result.stdout.splitlines() if "[kernel]" in line]
@@ -64,16 +75,18 @@ def check(level):
 
 def check_panic():
     # Trigger the real panic handler in a disposable copy of the platform.
-    with tempfile.TemporaryDirectory(dir=OS / "target/verification") as tmp:
+    with tempfile.TemporaryDirectory(dir=OS / "target") as tmp:
         kernel = Path(tmp)
         # Cargo inherits the target and linker flags from os/.cargo.
         shutil.copytree(OS / "src", kernel / "src")
         for file in ("Cargo.toml", "Cargo.lock", "Makefile"):
             shutil.copyfile(OS / file, kernel / file)
-        entry = kernel / "src/main.rs"
-        entry.write_text(entry.read_text().replace(
-            'println!("[kernel] Hello, world!")', 'panic!("injected panic")'
-        ))
+        platform = kernel / "src/platform/mod.rs"
+        source = platform.read_text()
+        greeting = 'println!("[kernel] Hello, world!")'
+        if source.count(greeting) != 1:
+            raise SystemExit("Expected exactly one platform greeting for panic injection")
+        platform.write_text(source.replace(greeting, 'panic!("injected panic")'))
         subprocess.run(["make", "--quiet", IMAGE], cwd=kernel, check=True)
         result, output, writes = boot(kernel / IMAGE)
         if (result.returncode != 1 or writes != [("0x13333", "4")]

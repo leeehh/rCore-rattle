@@ -10,7 +10,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-SHARED = ROOT / "os/src/shared"
+SOURCE = ROOT / "os/src"
+MODULES = ("hal", "kernel")
 BUILD = ROOT / "os/target/verification"
 RATTLE_ROOT = Path(os.environ.get("RATTLE_ROOT", ROOT.parent / "rattle/rattle")).resolve()
 RATTLE = os.environ.get("RATTLE", "rattle")
@@ -66,13 +67,15 @@ def logic_args():
 
 def generate(tool, source, out):
     src = out / "src"
-    modules = src / "shared"
-    cmd = [tool, source, "--out-dir", modules]
-    subprocess.run(cmd, check=True)
-    subprocess.run(cmd + ["--check"], check=True)
-    # rs2rt treats its input directory as a crate root. Here it is the
-    # 'shared' submodule of the program, resolved by Rattle as shared.rt.
-    (modules / "mod.rt").rename(src / "shared.rt")
+    for name in MODULES:
+        modules = src / name
+        cmd = [tool, source / name, "--out-dir", modules]
+        subprocess.run(cmd, check=True)
+        subprocess.run(cmd + ["--check"], check=True)
+        # The input directory is the converter's crate root and a submodule
+        # of the verification crate, so expose mod.rt as NAME.rt.
+        (modules / "mod.rt").rename(src / f"{name}.rt")
+    shutil.copyfile(HERE / "platform.rt", src / "platform.rt")
     return shutil.copyfile(HERE / "main.rt", src / "main.rt")
 
 
@@ -117,16 +120,35 @@ def compile_program(tool, source, out, logic, rejection=None):
 def check_mutations(tool, logic):
     # Change only an executable expression. A frontend error, timeout, or an
     # unrelated proof error cannot count as rejecting a counterexample.
+    zero = "port.write(address, 0);"
+    clear = "bss::clear(port, start, end);"
+    init = "port.init_log(ceiling);"
+    exit_ok = "port.request_exit(exit::exit_word(exit::SUCCESS));"
     cases = [
         ("exit.rs", "(code << 16) | 0x3333", "(code << 16) | 0x3334", "returns-clause-low"),
         ("bss.rs", "        end - start\n", "        end - start - 1\n", "returns-clause-ordered"),
-        ("boot.rs", "[ClearBss, InitLog,", "[InitLog, ClearBss,", "returns-clause-order"),
+        ("bss.rs", zero, "if offset + 1 < count { " + zero + " }", "loop-offset-preserved"),
+        ("bss.rs", zero, "port.write(address, 1);", "write-requires-clause-zero"),
+        ("bss.rs", zero, zero + " " + zero, "write-2-requires-clause-at_cursor"),
+        ("bss.rs", zero, "port.write(end, 0);", "write-requires-clause-inside"),
+        ("boot.rs", clear, "", "init_log-requires-clause-cleared"),
+        ("boot.rs", clear + "\n    " + init, init + "\n    " + clear,
+         "init_log-requires-clause-cleared"),
+        ("boot.rs", "port.greet();", "", "emit-requires-clause-greeted"),
+        ("boot.rs", "Section::Text, 5", "Section::Data, 5", "emit-requires-clause-section"),
+        ("boot.rs", "logging::emit(port, Section::Bss, 1, ceiling);", "",
+         "request_exit-requires-clause-drained"),
+        ("boot.rs", exit_ok, "", "returns-clause-sent"),
+        ("boot.rs", exit_ok, exit_ok + " " + exit_ok, "request_exit-2-requires-clause-complete"),
+        ("panic.rs", "port.report_panic();", "", "request_exit-requires-clause-complete"),
+        ("panic.rs", "exit::FAILURE", "exit::SUCCESS", "request_exit-requires-clause-failure"),
     ]
     for file, original, changed, goal in cases:
         with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
             source = Path(tmp) / "input"
-            shutil.copytree(SHARED, source)
-            path = source / file
+            for name in MODULES:
+                shutil.copytree(SOURCE / name, source / name)
+            path = source / "kernel" / file
             text = path.read_text()
             if text.count(original) != 1:
                 raise SystemExit(f"Update the test mutation for {file}")
@@ -145,7 +167,7 @@ def main():
     out.mkdir(parents=True)
     tool = converter()
     logic = None if mode == "mir" else logic_args()
-    compile_program(tool, SHARED, out, logic)
+    compile_program(tool, SOURCE, out, logic)
     if mode == "check":
         check_mutations(tool, logic)
 

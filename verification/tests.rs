@@ -1,8 +1,82 @@
-//! Compile the same Rust modules for the host, with independent expectations.
-#[path = "../os/src/shared/mod.rs"]
-mod shared;
+//! Run the kernel's production control flow against an observable host device.
+#[path = "../os/src/hal/mod.rs"]
+mod hal;
+#[path = "../os/src/kernel/mod.rs"]
+mod kernel;
 
-use shared::{boot, bss, exit};
+use hal::{Platform, Section};
+use kernel::{boot, bss, exit, logging};
+
+#[derive(Debug, PartialEq, Eq)]
+enum Event {
+    Write(u64, u8),
+    Init(u8),
+    Greet,
+    Log(&'static str),
+    Panic,
+    Exit(u32),
+}
+
+struct Recorder {
+    start: u64,
+    memory: Vec<u8>,
+    events: Vec<Event>,
+}
+
+impl Recorder {
+    fn new(start: u64, end: u64) -> Self {
+        let size = usize::try_from(end - start).unwrap();
+        Self {
+            start,
+            // Keep a guard byte at either end, even for an empty range.
+            memory: vec![0xa5; size + 2],
+            events: Vec::new(),
+        }
+    }
+
+    fn assert_cleared(&self) {
+        let (first, rest) = self.memory.split_first().unwrap();
+        let (last, body) = rest.split_last().unwrap();
+        assert_eq!((*first, *last), (0xa5, 0xa5));
+        assert!(body.iter().all(|&b| b == 0));
+    }
+}
+
+impl Platform for Recorder {
+    fn write(&mut self, address: u64, value: u8) {
+        let offset = usize::try_from(address.checked_sub(self.start).unwrap()).unwrap();
+        self.memory[1 + offset] = value;
+        self.events.push(Event::Write(address, value));
+    }
+
+    fn init_log(&mut self, ceiling: u8) {
+        self.assert_cleared();
+        self.events.push(Event::Init(ceiling));
+    }
+
+    fn greet(&mut self) {
+        self.events.push(Event::Greet);
+    }
+
+    fn log(&mut self, section: Section) {
+        let name = match section {
+            Section::Text => "text",
+            Section::Rodata => "rodata",
+            Section::Data => "data",
+            Section::Stack => "stack",
+            Section::Bss => "bss",
+        };
+        self.events.push(Event::Log(name));
+    }
+
+    fn report_panic(&mut self) {
+        self.events.push(Event::Panic);
+    }
+
+    fn request_exit(&mut self, command: u32) {
+        self.events.push(Event::Exit(command));
+    }
+}
 
 #[test]
 fn exit_codes() {
@@ -26,6 +100,15 @@ fn clear_every_byte_once() {
         for end in 0..=256 {
             let addresses = (0..bss::clear_len(start, end)).map(|i| bss::byte_at(start, end, i));
             assert!(addresses.eq(start..end));
+            if start <= end {
+                let mut port = Recorder::new(start, end);
+                bss::clear(&mut port, start, end);
+                port.assert_cleared();
+                assert!(port
+                    .events
+                    .into_iter()
+                    .eq((start..end).map(|i| Event::Write(i, 0))));
+            }
         }
     }
 }
@@ -47,15 +130,35 @@ fn extreme_bounds() {
 
 #[test]
 fn normal_boot() {
-    use boot::Action::*;
-    let (steps, code) = boot::plan();
-    assert!(matches!(
-        steps,
-        [ClearBss, InitLog, Greet, Text, Rodata, Data, Stack, Bss]
-    ));
-    assert_eq!(exit::exit_word(code), 0x5555);
+    use Event::*;
+    let sections = ["text", "rodata", "data", "stack", "bss"];
     for ceiling in 0..=5 {
-        let visible = (1..=5).rev().filter(|&level| boot::enabled(level, ceiling));
+        let visible = (1..=5)
+            .rev()
+            .filter(|&level| logging::enabled(level, ceiling));
         assert!(visible.eq((1..=ceiling).rev()));
+
+        for (start, end) in [(0, 0), (0x8000, 0x9000), (u64::MAX - 2, u64::MAX)] {
+            let mut port = Recorder::new(start, end);
+            boot::run(&mut port, start, end, ceiling);
+            let mut expected: Vec<_> = (start..end).map(|i| Write(i, 0)).collect();
+            expected.extend([Init(ceiling), Greet]);
+            expected.extend(
+                sections[5 - ceiling as usize..]
+                    .iter()
+                    .map(|&name| Log(name)),
+            );
+            expected.push(Exit(0x5555));
+            assert_eq!(port.events, expected);
+            port.assert_cleared();
+        }
     }
+}
+
+#[test]
+fn panic_before_logger_init() {
+    let mut port = Recorder::new(0, 8);
+    kernel::panic::fail(&mut port);
+    assert_eq!(port.events, [Event::Panic, Event::Exit(0x13333)]);
+    assert_eq!(port.memory, [0xa5; 10]);
 }

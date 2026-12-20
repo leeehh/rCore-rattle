@@ -1,9 +1,28 @@
-from Rattle.ch1.types use shared-boot-Action as Action
-from RattleGenerated.Prelude use List, [], ◌∷◌
+from Rattle.ch1.types use hal-Section as Section
+from Prim.Native.Nat use ℕ
+from native.Bool use leb, ltb
+from std.Bool use cond, ◌&&◌
 
--- Equality of lists fixes both the order and the number of occurrences.
-abbrev pub order : List Action
-order = [
-    Action.ClearBss, Action.InitLog, Action.Greet,
-    Action.Text, Action.Rodata, Action.Data, Action.Stack, Action.Bss
-  ]
+-- Pointwise memory specification, including both sides of the frame.
+abbrev pub cleared : ℕ → ℕ → ℕ → ℕ → ℕ
+cleared start end address old = cond (leb start address && ltb address end) 0 old
+
+-- The order is enforced on the calls themselves. A port starts cold.
+abbrev pub cold : ℕ
+cold = 0
+abbrev pub ready : ℕ
+ready = 1
+abbrev pub printing : ℕ
+printing = 2
+abbrev pub panicked : ℕ
+panicked = 3
+abbrev pub sent : ℕ
+sent = 4
+
+-- The next visible section is determined by its level and the selected ceiling.
+abbrev pub level : Section → ℕ
+level Section.Text = 5
+level Section.Rodata = 4
+level Section.Data = 3
+level Section.Stack = 2
+level Section.Bss = 1

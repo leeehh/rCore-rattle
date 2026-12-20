@@ -1,52 +1,63 @@
-# ch1 双编译与验证记录
+# 第一章的内核与平台验证
 
-从 `rCore/os/` 执行。部署只需要 [内核依赖](../README.md)，验证另需同一工作区已完成自举的 Rattle 和本地 `main` 分支中的 `rs2rt`。
+两条构建路径都编译 [kernel](../os/src/kernel/mod.rs) 和 [hal](../os/src/hal/mod.rs)。启动顺序直接写在 [boot::run](../os/src/kernel/boot.rs) 中，两个入口调用同一个泛型函数。
+
+| 构建 | 入口 | 平台实现 | 输出 |
+| --- | --- | --- | --- |
+| 部署 | [rust_main](../os/src/main.rs) | [Rv64](../os/src/platform/mod.rs) | Cargo 编译的 RV64 内核，由 RustSBI 和 QEMU 运行 |
+| 验证 | [main.rt](main.rt) | [Model](platform.rt) | Rattle 在 x86-64 Linux 目标模型下检查的程序 MIR |
+
+## 在 os 目录运行
 
 ```sh
 make run
 make run LOG=TRACE
 make mir
+make verify
 make dual
 make check
+make check-bss
 ```
 
-## 两条构建路径
+- `make run` 使用 [内核依赖](../README.md)，加载 `target/riscv64gc-unknown-none-elf/release/os.bin` 到 `0x80200000`。
+- `make mir` 只执行转换和前端 `rattle mir`，快速检查模块和代码。输出在 `target/verification/preview/`。
+- `make verify` 重新提取源码，依次运行 `contracts → theorem → typing → verdict --mir`。检查结果和 `ch1.mir` 保存在 `target/verification/verified/`。每次执行都会先移除对应模式下的旧产物。
+- `make dual` 执行 `build` 和 `verify`。`make check` 增加反例、宿主测试和 QEMU 回归。`make check-bss` 单独使用 GDB 观察清零过程。
 
-- `make run` 让 Cargo 直接编译 [共享 Rust 模块](../os/src/shared/mod.rs) 和 RV64 平台代码，通过 RustSBI 在 QEMU virt 上执行。内核入口为 `0x80200000`，部署输入在 `target/riscv64gc-unknown-none-elf/release/os.bin`。
-- `make mir` 将同一共享目录中的独立行 `//@` 转为 Rattle 标注，输出 `target/verification/preview/ch1.mir`。这条快速路径不调用证明器。
-- `make verify` 重新生成源码，执行 `contracts → theorem → typing → verdict --mir`。最终产物是 `target/verification/verified/ch1.mir`。同目录保留生成的 `src/`、规格接口、定理和类型检查结果。每次重建都会清空该目录。
-- `make dual` 执行 `build` 和 `verify`。`make check` 运行正式验证、反例、宿主测试和 QEMU 回归。
+[run.py](run.py) 从本地 `main:tools/rs2rt` 提取并编译宿主工具，无需切换分支。`RS2RT` 可指定已有工具，`RATTLE` 默认取 PATH 中的 `rattle`，`RATTLE_ROOT` 默认指向工作区内的 `rattle/rattle`。逻辑库沿用上游 Linux 的构建清单，缺少预构建逻辑时调用 `bazel build //bazel:checked_linux_logic`。
 
-[构建脚本](run.py) 用 `git archive` 读取本地 `main:tools/rs2rt`，在临时目录编译宿主工具，无需切分支。也可用 `RS2RT` 指向已编译的工具。`RATTLE` 默认取 `PATH` 中的 `rattle`，`RATTLE_ROOT` 默认指向工作区的 `rattle/rattle`。脚本按上游 Linux 逻辑库清单传入 AnTT 库，缺少预构建逻辑时调用 `bazel build //bazel:checked_linux_logic`。
+## 提取哪些源码
 
-## 证明覆盖
+每种模式下的 `src/` 都包含以下文件。请在源文件中编辑，生成目录会被重建。
 
-[验证入口](main.rt) 将 `shared/mod.rs` 对应的生成文件挂载为 `shared.rt`，其余子模块保持层级。函数的 `#[total]` 和契约覆盖各自的全部参数，入口另对组合调用和具体边界值执行 `prove!`。三个模块共用 [AnTT 证明](proofs/Lib.antt)。
-
-| 规格 | RV64 调用路径 | 已检查的性质 |
+| 输入 | 验证目录下的路径 | 内容 |
 | --- | --- | --- |
-| C1.1 [退出编码](../os/src/shared/exit.rs) | `rust_main` 或 panic → `board::exit` → `exit_word` → 设备写入 | 任意 `u32` 的普通编码低 16 位为 `0x3333`，高 16 位取输入低 16 位。成功、已编码的状态 1 和重置命令原样通过 |
-| C1.2 [清零范围](../os/src/shared/bss.rs) | `clear_bss` → `clear_len` 和 `byte_at` → `write_volatile` | 任意 `u64` 端点下，有效偏移与半开区间地址一一对应。倒序或空区间长度为零。越界偏移返回终点，调用者只遍历有效偏移 |
-| C1.3 [启动计划](../os/src/shared/boot.rs) | `rust_main` 按序解释 `plan`，`KernelLog::enabled` 调用 `enabled` | 动作列表与 [独立规格](specs/Lib.antt) 相等，固定每一步的顺序和次数，正常退出值为 `0x5555`。日志可见性等价于级别不超过阈值 |
+| `os/src/hal/mod.rs` | `src/hal.rt` | 平台接口、Ghost 观察量和调用契约 |
+| `os/src/kernel/mod.rs` | `src/kernel.rt` | 内核模块声明 |
+| `os/src/kernel/{boot,bss,exit,logging,panic}.rs` | `src/kernel/*.rt` | 实际控制流、清零循环、编码、日志筛选和失败处理 |
+| `verification/{main,platform}.rt` | `src/{main,platform}.rt` | 手写的验证入口与平台模型，直接复制 |
 
-验证程序使用 x86-64 Linux 目标。为支持 Rust 方言的检查算术，入口提供最小的语言项，用 Rattle 的 `abort` 原语实现运算失败路径，并在 AnTT 中证明其契约。正式流程未使用 `--unproved`、`--sliced`、`--only` 或额外公理，未产生附加公理清单。失败处理证明改编自 Rattle 的 `library/core/proofs/Process.antt`，版权归 Anthropic PBC，见 [Apache 2.0 许可证](proofs/LICENSE)。
+`rs2rt` 将独立行 `//@` 替换为等宽空白，检查标注位置及擦除后的 Rust 语法。脚本再次使用 `--check` 核对生成树。RV64 专有的入口汇编、链接符号、MMIO、SBI、格式化及等待循环保留在部署路径。
 
-## 复现与反例
+## 平台契约如何限制控制流
 
-本机对照了本地 `ch1` 与 `ch1-rattle`。默认仅打印内核问候。TRACE 下依次看到 text、rodata、data、boot_stack、bss，颜色和地址一致。参考版和本版的启动栈均为 `[0x80204000, 0x80214000)`，BSS 为 `[0x80214000, 0x80215000)`。具体地址随链接布局变化，回归测试从当次 ELF 读取符号。
+[Platform](../os/src/hal/mod.rs) 的 Ghost 成员只在证明中使用。每个调用者必须满足相应的前置条件。接口约束调用次序，[平台模型](platform.rt) 的每个方法还要证明自己的实现满足后置条件。共享函数对任何满足相应契约和终止条件的实现进行证明。
 
-- [宿主测试](tests.rs) 覆盖三个高半字下全部低半字、清零窗口和极值、启动顺序与日志阈值。
-- [QEMU 测试](qemu.py) 检查五级日志、未知值和关闭日志。每次正常启动都由设备跟踪观察到对 `0x100000` 的一次 32 位写入，值为 `0x5555`，退出状态为 0。临时内核在问候处触发 panic，输出故障位置和消息，写入 `0x13333`，退出状态为 1。
-- 本次另用 GDB 在默认构建进入 `rust_main` 时观察到 `sp = 0x80214000`，预填非零 BSS，清零循环结束时 4096 字节全零。检查了循环执行前后的栈顶 64 字节与 `ebss` 处哨兵，均未改变。这项检查未纳入 `make check`。
+- **清零。** [bss::clear](../os/src/kernel/bss.rs) 接受有序的半开区间。每次写入必须位于当前游标、低于终点且值为零，调用后游标恰好前进一个字节。[循环不变式](proofs/Invariants.antt) 维护游标与偏移量的等式，并以剩余字节数证明终止。对任意给定的地址和旧字节，[cleared](specs/Lib.antt) 描述已经清零的前缀及其余位置的旧值。因此清零函数返回时，区间内为零，区间外不变。此性质限于模型中的清零操作，日志初始化随后可以修改全局变量。
+- **初始化和输出。** 只有清零完成才能初始化日志，只有初始化后才能问候。问候之后，[logging::emit](../os/src/kernel/logging.rs) 按编译时选定的阈值筛选段信息。每个输出请求必须匹配 [独立定义的段级别](specs/Lib.antt)，从阈值逐级递减到零。阈值为零时仍然问候。
+- **正常退出。** 只有完成规定的输出才能请求 `0x5555`。[exit_word](../os/src/kernel/exit.rs) 保留三个特殊命令，其余输入的低 16 位移到高半字，低半字为 `0x3333`。发送后进入终态，不能再提交第二条命令。
+- **Panic。** [平台 panic handler](../os/src/platform/lang_items.rs) 使用独立的诊断上下文，调用 [panic::fail](../os/src/kernel/panic.rs)。该路径必须先请求报告错误，再提交 `0x13333`。这项证明从进入失败处理函数开始，不推断异常一定能转入该处理函数。
 
-反例保持规格和证明文件不变，只在临时副本中改动实现。`make check` 要求 `contracts` 成功，随后 `theorem` 在对应目标报告反例。
+[验证入口](main.rt) 对任意合法参数检查启动和清零模型，并在 `main` 中调用具体实例。[Lib.antt](proofs/Lib.antt) 提供自动证明规则及检查算术失败时的 `failed_operator` 证明，后者改编自 Rattle 的 `library/core/proofs/Process.antt`，见 [Apache 2.0 许可证](proofs/LICENSE)。
 
-| 改动 | 目标 | 见证 |
-| --- | --- | --- |
-| 将低位标志改为 `0x3334` | `returns-clause-low` | 输入 0，得到 `0x3334` |
-| 有序区间长度减一 | `returns-clause-ordered` | 区间 `[0, 1)` 应有一个字节 |
-| 对调清 BSS 与初始化日志 | `returns-clause-order` | 第一个动作成为 `InitLog` |
+## MIR 与外部代码
 
-## 仍依赖的平台条件
+`rattle verdict --mir` 在程序级检查后输出已验证的 MIR。正式路径未使用 `--only`、`--sliced`、`--unproved` 或附加公理。`--image FILE` 是外部代码链接时提供给 Rattle 的宿主映像输入，与 `--mir` 互斥。此路径对外部函数的契约需要显式假设，不能用来验证 RV64 镜像。两条构建路径之间不传递 MIR。
 
-证明覆盖共享决策和验证程序的 MIR。实际单核启动依赖 RustSBI、链接布局、入口汇编、栈的可用性和 BSS 的独占写权限。平台循环是否逐次执行动作、SBI 输出、日志库、设备的 MMIO 行为及 panic 路径通过代码审查和运行测试核对。尚未形式化证明这些效果，也未证明 Rust 2021 编译到 RV64 的机器码与 Rattle Rust 方言在全部行为上等价。
+## 回归与证明边界
+
+- [反例检查](run.py) 在临时副本中改变实现，保留契约和证明。15 项改动涵盖编码、长度、漏写、写错值、重复或越界写入、跳过或推迟清零、跳过问候、日志段错误、提前或重复退出、遗漏退出和 panic 处理错误。每个反例都要求 `contracts` 成功，随后 `theorem` 在指定目标给出反例。
+- [宿主测试](tests.rs) 记录逐字节操作及所有平台请求，检查空区间、极值、日志序列和退出状态。[QEMU 测试](qemu.py) 从当次 ELF 读取符号，检查五种日志级别、未知值和关闭日志。正常路径只向 `0x100000` 发出一次 32 位 `0x5555` 写入。临时副本在问候处触发真实 panic，预期输出位置和消息，写入 `0x13333`，进程退出码为 1。
+- [GDB 检查](bss_gdb.py) 在进入 `rust_main` 时检查栈顶并预填非零 BSS，在首个写入后记录下界前的 64 字节，在 `log::set_logger` 入口确认整个区间清零且两侧哨兵未变。所用 GDB 须支持 Python，默认命令为 `gdb-multiarch`，可用 `GDB` 覆盖。
+
+形式化结论依赖平台接口。真实运行还依赖单核独占、链接布局、栈与 BSS 分离、可写权限、日志配置映射、SBI 和设备行为。证明只覆盖发出的请求及模型中的状态变化。设备可能直接停机，若返回则由平台执行 `wfi`。没有对真实硬件调用给出终止性保证，也没有证明 Rust 2021 与 Rattle 方言完全等价或 RV64 机器码正确。

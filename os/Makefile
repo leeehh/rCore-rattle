@@ -77,8 +77,8 @@ gdbclient:
 
 .PHONY: build env kernel clean disasm disasm-vim run-inner gdbserver gdbclient
 
-# The verification program uses the same src/shared/*.rs as the RV64 build.
-.PHONY: mir verify dual check
+# Verify the production kernel and HAL contracts using a model of board requests.
+.PHONY: mir verify dual check check-bss
 mir verify:
 	python3 ../verification/run.py $@
 
@@ -89,3 +89,6 @@ check:
 	rustc --edition=2021 --test ../verification/tests.rs -o target/verification/tests
 	target/verification/tests
 	python3 ../verification/qemu.py
+
+check-bss:
+	python3 -B ../verification/bss_gdb.py

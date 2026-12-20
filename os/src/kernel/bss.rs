@@ -1,6 +1,6 @@
 //@ #![dialect(Rust)]
 
-//! Address plan for byte-wise BSS clearing, independent of linker symbols and stores.
+//! Byte-wise BSS clearing. The board supplies the exclusive region and performs the store.
 
 /// Number of bytes in `[start, end)`. Reversed bounds describe an empty window.
 /// Use primitive arithmetic here because the verification crate has no core methods.
@@ -34,5 +34,30 @@ pub fn byte_at(start: u64, end: u64, offset: u64) -> u64
         start + offset
     } else {
         end
+    }
+}
+
+/// Request exactly one zero store per address before logging starts.
+//@ #[total]
+pub fn clear<P: crate::hal::Platform>(port: &mut P, start: u64, end: u64)
+//@ requires fresh { P-Platform.phase port.old ≡ specs.cold }
+//@ requires bounds { start ≤ end }
+//@ requires position { P-Platform.next port.old ≡ start }
+//@ requires region { P-Platform.limit port.old ≡ end }
+//@ ensures fresh { P-Platform.phase port.new ≡ specs.cold }
+//@ ensures config { P-Platform.pending port.new ≡ P-Platform.pending port.old }
+//@ ensures observer { P-Platform.watch port.new ≡ P-Platform.watch port.old }
+//@ ensures memory {
+//@     P-Platform.byte port.new ≡ specs.cleared start end (P-Platform.watch port.old) (P-Platform.byte port.old)
+//@ }
+//@ ensures done { P-Platform.next port.new ≡ end }
+//@ ensures same { P-Platform.limit port.new ≡ end }
+{
+    let count = clear_len(start, end);
+    let mut offset: u64 = 0;
+    while offset < count {
+        let address = byte_at(start, end, offset);
+        port.write(address, 0);
+        offset += 1;
     }
 }
