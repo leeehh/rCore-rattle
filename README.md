@@ -55,15 +55,12 @@ AI过程记录：启动时默认使用 `auto`，可通过 `python3 course.py --a
 
 ### Build & Run
 
+在仓库根目录切换分支，进入 `os/` 后执行 `make run`。`main` 使用 ch1 的内核。ch2 至 ch8 共享独立的 `user/` 仓库，ch9 自带 `user-ch9/`。
+
 ```bash
-# setup build&run environment first
-$ git clone https://github.com/LearningOS/rCore-Tutorial-Code.git
-$ cd rCore-Tutorial-Code
-$ git clone https://github.com/LearningOS/rCore-Tutorial-Test.git user
-$ git checkout ch$ID
-$ cd os
-# run OS in ch$ID
-$ make run
+git switch ch1
+cd os
+make run
 ```
 
 If you want to use docker to build and run, you can use the following command:
