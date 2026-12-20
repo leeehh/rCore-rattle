@@ -134,7 +134,8 @@ impl TaskManager {
             }
             // go back to user mode
         } else {
-            panic!("All applications completed!");
+            println!("All applications completed!");
+            crate::sbi::shutdown()
         }
     }
 }
