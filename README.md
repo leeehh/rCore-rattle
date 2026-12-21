@@ -1,4 +1,4 @@
-# rCore · ch8
+# rCore · ch8-rattle
 
 ## 依赖环境与工具版本
 
@@ -14,25 +14,26 @@
 
 ### 外部用户程序
 
-`ch2` 至 `ch8` 共用 `user/`。仅在首次安装时从仓库根目录执行以下命令。
+第 2 至 8 章共用 `user/`。首次构建前，在 rCore 仓库根目录运行[准备脚本](scripts/setup-user.sh)。
 
 ```bash
-git clone https://github.com/LearningOS/rCore-Tutorial-Test.git user
-git -C user apply ../scripts/user-nightly.patch
+./scripts/setup-user.sh
 ```
+
+脚本在缺少 `user/` 时克隆 [rCore-Tutorial-Test](https://github.com/LearningOS/rCore-Tutorial-Test)，已有仓库则复用本地源码。它按需应用 `scripts/user-nightly.patch`，已打补丁时自动跳过。切换章节后可以重复执行。
 
 ## 构建与运行
 
-在仓库根目录执行以下命令。`make run` 会自动构建并启动 QEMU。
+在仓库根目录执行以下命令。当前 Makefile 从分支名提取的章节号会带上 `-rattle` 后缀，构建用户程序时需显式指定 `CHAPTER=8`。
 
 ```bash
 cd os
-make run
+make run CHAPTER=8
 ```
 
 | 在 `os/` 下执行 | 用途 |
 | --- | --- |
-| `make build` | 仅构建 |
-| `make run LOG=TRACE` | 启动并输出 TRACE 日志 |
+| `make build CHAPTER=8` | 仅构建 |
+| `make run CHAPTER=8 LOG=TRACE` | 启动并输出 TRACE 日志 |
 
 进入用户终端后，输入 `ch8b_usertest` 运行本章基础测试。
