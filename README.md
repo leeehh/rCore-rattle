@@ -6,39 +6,69 @@
 
 ### 两条构建路径
 
-`os/src/kernel/` 实现内核逻辑，`os/src/hal/` 定义硬件抽象层（HAL）的接口和契约。两条路径共享这两个目录，分别提供入口和平台实现。
+部署入口和验证入口调用同一份 `kernel::boot::run`。内核通过硬件抽象层（HAL）访问平台。部署时由 `Rv64` 操作硬件，验证时由 `Model` 按相同的接口契约记录状态变化和请求。
 
-```mermaid
-flowchart TD
-    source["共享 Rust 源码<br/>os/src/kernel/ · os/src/hal/"]
-    source -->|部署| rust["Cargo + rustc"]
-    board["os/src/main.rs<br/>os/src/platform/"] --> rust
-    rust --> image["RV64 ELF · os.bin"]
-    image --> run["RustSBI + QEMU"]
+```
+         部署路径                         验证路径
 
-    source -->|验证| convert["rs2rt 提取带契约的 .rt"]
-    convert --> rattle["Rattle 生成证明义务"]
-    model["验证入口、平台模型与组合性质<br/>verification/"] --> rattle
-    spec["AnTT 规格<br/>verification/specs/"] --> rattle
-    rattle --> check["AnTT 检查证明"]
-    proof["手写证明<br/>verification/proofs/"] --> check
-    check --> verdict["verdict --mir"]
-    verdict --> mir["经过验证的 MIR"]
+         main.rs                         main.rt
+            │                               │
+       Rv64::at_boot()                Model::at_boot()
+            │                               │
+            └──────────────┬────────────────┘
+                           ▼
+                    kernel::boot::run
+                           │
+                 ┌─────────┴─────────┐
+                 │    kernel/        │
+                 │    hal/           │
+                 │    共享业务逻辑   │
+                 └─────────┬─────────┘
+                           │
+            ┌──────────────┴───────────────┐
+            ▼                              ▼
+       platform/Rv64                platform/Model
+            │                              │
+      SBI / MMIO / 内存              AnTT 规格与证明
+            │                              │
+        RV64 内核                    Verified MIR
+            │
+           QEMU
 ```
 
-`rustc` 将 `//@` 标注视为注释。[rs2rt](tools/rs2rt/README.md) 将这些标注还原为 Rattle 契约和证明语句，保留源码行号。修改共享逻辑时编辑原始 `.rs`，生成的 `.rt` 可在 `os/target/verification/verified/src/` 查看。两条路径独立生成产物，验证所得的 MIR 不参与 RV64 编译或链接。
+### 目录结构与职责
+
+以下是已接入双编译的 `chN-rattle` 分支共用的目录结构。公用转换器和验证驱动由 `main` 分支的 [tools/](tools/) 维护。
+
+```
+rCore/
+├── os/
+│   ├── Makefile                 构建、运行、验证和回归测试命令
+│   └── src/
+│       ├── main.rs              RV64 入口，初始化 Rv64 并调用共享内核
+│       ├── kernel/              共享内核逻辑、数据结构和函数契约
+│       ├── hal/                 平台 trait、接口契约和 ghost 观察量
+│       ├── platform/            RV64 平台实现，处理寄存器、内存、SBI 和 MMIO
+│       ├── entry.asm            汇编入口，设置启动栈并进入 rust_main
+│       └── linker.ld            定义内核各段的地址和边界符号
+└── verification/                验证工程和回归测试
+    ├── main.rt                  验证入口，初始化 Model 并调用共享内核
+    ├── platform/                HAL 的验证模型，记录可观察的状态和请求
+    ├── properties/              组合共享函数，验证跨模块性质
+    ├── specs/
+    │   └── Lib.antt             定义契约引用的数学函数、谓词和状态迁移关系
+    ├── proofs/
+    │   ├── Lib.antt             默认证明规则、手写证明和系统级定理
+    │   └── Invariants.antt      循环不变量和终止性度量
+    ├── run.py                   组织源码转换、正式验证和反例检查
+    ├── tests.rs                 在宿主机上测试共享 Rust 代码
+    ├── qemu.py                  在 QEMU 中检查实际内核行为
+    └── README.md                本章的验证范围、平台假设和复现命令
+```
+
+`os/src/kernel/` 和 `os/src/hal/` 同时参与两条构建路径。`rustc` 将 `//@` 标注视为注释，[rs2rt](tools/rs2rt/README.md) 将它们还原为 Rattle 契约和证明语句。修改共享逻辑时编辑原始 `.rs` 文件。运行 `make verify` 后，可在 `os/target/verification/verified/src/` 查看生成的 `.rt` 和组装后的验证工程。
 
 ### 从函数契约到系统性质
-
-```mermaid
-flowchart BT
-    logic["AnTT 依赖类型理论<br/>命题、归纳类型、证明项"]
-    sep["分离逻辑<br/>所有权、借用、资源分离"]
-    contract["Hoare 风格函数契约<br/>requires、ensures、循环不变量"]
-    semantics["操作语义与精化证明<br/>具体状态、抽象状态、迁移关系"]
-    system["系统级性质<br/>跨模块组合、有限执行中的不变量"]
-    logic --> sep --> contract --> semantics --> system
-```
 
 - **局部推理**　Rattle 用分离逻辑处理所有权和借用。函数只需描述自己使用的资源，调用方可保留其他独立资源的不变量。
 - **函数契约**　调用方证明前置条件 `requires` 成立，函数实现保证正常返回时满足后置条件 `ensures`。`#[total]` 还要求函数在模型的执行假设下终止且不发生 panic。Rattle 按函数生成证明义务，验证入口无需枚举全部执行路径。
@@ -47,7 +77,7 @@ flowchart BT
 
 ### 验证范围
 
-正式验证在 x86-64 Linux 模型下进行，结论以函数前提和 HAL 契约成立为条件。入口汇编、链接布局、寄存器、SBI 和 MMIO 等平台操作由 QEMU 回归和 GDB 现场检查补充验证。两种编译器的语义等价性及 RV64 机器码正确性仍在形式化证明范围之外。
+正式验证在 x86-64 Linux 模型下进行，结论以函数前提和 HAL 契约成立为条件。验证所得的 MIR 不参与 RV64 编译或链接。入口汇编、链接布局、寄存器、SBI 和 MMIO 等平台操作由 QEMU 回归和 GDB 现场检查补充验证。两种编译器的语义等价性及 RV64 机器码正确性仍在形式化证明范围之外。
 
 ## 分支与使用方式
 
