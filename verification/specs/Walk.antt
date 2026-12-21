@@ -1,0 +1,113 @@
+from Prim.Native.Nat use ℕ, bit_and, bit_or, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
+
+-- Sv39, 4 KiB leaf pages. Intermediate PTEs are kernel-installed links.
+abbrev pub Words : Type 0
+Words = ℕ → ℕ → ℕ
+
+abbrev pub canonical : ℕ → Bool
+canonical va = ltb va (2 ^ 38) || leb 0xffffffc000000000 va
+
+abbrev pub ppn : ℕ → ℕ
+ppn pte = (pte / 1024) % (2 ^ 44)
+
+abbrev pub lookup : Words → ℕ → ℕ → Bool × ℕ
+lookup words root va =
+    let a = words root ((va / (2 ^ 30)) % 512)
+    in let b = words (ppn a) ((va / (2 ^ 21)) % 512)
+    in cond (eqb (a % 2) 1 && eqb (b % 2) 1)
+            (true, words (ppn b) ((va / 4096) % 512)) (false, 0)
+
+abbrev pub soft : ℕ → ℕ → Bool
+soft pte need =
+    let mask = bit_or 17 need
+    in eqb (bit_and pte mask) mask
+
+-- MXR off, ordinary 4 KiB PTEs, no Svnapot or Svpbmt, hardware-managed A/D.
+abbrev pub hardware : ℕ → ℕ → Bool
+hardware pte need =
+    soft pte need && ltb pte (2 ^ 54) && (cond (eqb (bit_and pte 6) 4) false true)
+
+abbrev pub translate : Words → ℕ → ℕ → ℕ → Bool × ℕ
+translate words root va need =
+    let leaf = lookup words root va
+    in cond (canonical va && leaf.0 && soft leaf.1 need)
+            (true, ppn leaf.1 * 4096 + (va % 4096)) (false, 0)
+
+abbrev pub span : ℕ → ℕ → ℕ
+span va len =
+    let space = 4096 - (va % 4096)
+    in cond (ltb len space) len space
+
+-- A short write (TimeVal or i32) uses at most two pages. No piece is emitted if
+-- the half-open end overflows or if either translation fails.
+abbrev pub Plan : Type 0
+Plan = Bool × ℕ × ℕ × ℕ
+
+abbrev pub rejected : Plan
+rejected = (false, 0, 0, 0)
+
+abbrev pub plan : Words → ℕ → ℕ → ℕ → Plan
+plan words root va len =
+    let a = translate words root va 4
+    in let n = span va len
+    in let b = translate words root (va + n) 4
+    in cond (ltb (va + len) (2 ^ 64) && a.0)
+        (cond (eqb n len) (true, a.1, len, 0)
+         (cond b.0 (true, a.1, n, b.1) rejected))
+        rejected
+
+abbrev pub byte_of : ℕ → ℕ → ℕ
+byte_of value index = (value / 2 ^ (index * 8)) % 256
+
+abbrev pub time_byte : ℕ → ℕ → ℕ → ℕ
+time_byte sec usec i = cond (ltb i 8) (byte_of sec i) (byte_of usec (i - 8))
+
+abbrev pub copy : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+copy dst off len sec usec watch old =
+    cond (leb dst watch && ltb (watch - dst) len)
+         (time_byte sec usec (off + (watch - dst))) old
+
+abbrev pub write_time : Plan → ℕ → ℕ → ℕ → ℕ
+write_time p us watch old =
+    let sec = us / 1000000
+    in let usec = us % 1000000
+    in let first = copy p.1 0 p.2 sec usec watch old
+    in cond p.0 (cond (eqb p.2 16) first (copy p.3 p.2 (16 - p.2) sec usec watch first)) old
+
+abbrev pub status : Bool → ℕ
+status success = cond success 0 0xffff_ffff_ffff_ffff
+
+abbrev pub byte_pa : Words → ℕ → Bool → ℕ → Bool × ℕ
+byte_pa words root write va = translate words root va (cond write 4 2)
+
+abbrev pub byte_result : (Bool × ℕ) → Bool → ℕ → ℕ → ℕ → ℕ
+byte_result pa write watch old other =
+    cond pa.0 (cond write 0 (cond (eqb pa.1 watch) old other)) 0xffff_ffff_ffff_ffff
+
+abbrev pub byte_effect : (Bool × ℕ) → Bool → ℕ → ℕ → ℕ → ℕ
+byte_effect pa write value watch old =
+    cond (pa.0 && write && eqb pa.1 watch) (value % 256) old
+
+-- The first byte and each subsequent page start are the only translation
+-- probes needed. The page offset does not affect PTE flags.
+abbrev pub Readable : Words → ℕ → ℕ → ℕ → Type 0
+Readable words root va end =
+    (q : ℕ) → va ≤ q → q < end → ((q ≡ va) ⊎ (q % 4096 ≡ 0)) →
+      (translate words root q 2).0 ≡ true
+
+-- A sparse two-leaf instance for executable composition checks. The shared
+-- algorithms are quantified over arbitrary Words, not limited to this tree.
+abbrev pub pair : ℕ → ℕ → Words
+pair first second page index =
+    cond (eqb page 1 && eqb index 0) 2049
+   (cond (eqb page 2 && eqb index 0) 3073
+   (cond (eqb page 3 && eqb index 0) first
+   (cond (eqb page 3 && eqb index 1) second 0)))
+
+abbrev pub emitted : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+emitted count pa n watch old =
+    cond (leb count watch && ltb watch (count + n)) (pa + (watch - count)) old

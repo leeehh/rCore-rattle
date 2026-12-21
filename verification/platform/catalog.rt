@@ -1,0 +1,29 @@
+//! A one-character ELF name with its terminator on a separate frame.
+//! Shared comparison is verified for arbitrary linker names and memory.
+use crate::hal::catalog::Name;
+
+#[derive(Drop)]
+pub struct Candidate {
+    pub expected: u8,
+    pub first: u8,
+    pub tail: u8,
+}
+
+impl Name for Candidate {
+    ghost file = { λ c i. cond (eqb i 0) c.expected 0 };
+    ghost ram = { λ c a. cond (eqb a 0x8fff) c.first c.tail };
+    ghost size = { λ _. 2 };
+
+    #[total]
+    fn length(&self) -> u64 { 2 }
+
+    #[total]
+    fn expected(&self, i: u64) -> u8 {
+        if i == 0 { self.expected } else { 0 }
+    }
+
+    #[total]
+    fn load(&self, pa: u64) -> u8 {
+        if pa == 0x8fff { self.first } else { self.tail }
+    }
+}

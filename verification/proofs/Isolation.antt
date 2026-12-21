@@ -1,0 +1,74 @@
+from Rattle.rcore.specs.Hart use Cpu, TrapContext, Resumed, Restored
+from Rattle.rcore.specs.Switch use
+    Stable, Switches, State, Spaces, Protected, UserOwner, trampoline, scratch, leaf, root, Live
+from Rattle.rcore.specs.Walk use ppn, translate
+from Rattle.rcore.specs.Vm use
+    Space, Init, VmStep, VmSteps, Represents, UserAccess, vpn,
+    reserve, install, revoke, release, retain, begin, next
+from Rattle.rcore.crate.proofs.Switch use user_execution
+from Rattle.rcore.crate.proofs.Vm use hardware_access, software_access
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌/◌, ◌%◌
+from std.Bool use false, true
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
+
+-- Supervisor pages are neither free nor owned by user VPNs. None of
+-- the five memory transitions can reserve or release such a frame.
+pub keep_reserved : {s t : Space} {p : ℕ} → s.owner p ≡ (0, 1) →
+    VmStep s t → t.owner p ≡ (0, 1)
+keep_reserved reserved (reserve s i v q free) = grind
+keep_reserved reserved (install s i v e owned empty) = reserved
+keep_reserved reserved (revoke s i v) = reserved
+keep_reserved reserved (release s i v q owned empty) = grind
+keep_reserved reserved (retain s) = reserved
+
+pub reserved_prefix : {s t : Space} {p : ℕ} → s.owner p ≡ (0, 1) →
+    VmSteps s t → t.owner p ≡ (0, 1)
+reserved_prefix reserved (begin _) = reserved
+reserved_prefix {p = p} reserved (next transition rest) =
+    reserved_prefix {p = p} (keep_reserved {p = p} reserved transition) rest
+
+-- S2 and S3 meet at the final, synchronized root. The memory and scheduler
+-- projections can each have arbitrarily many steps. Represents ties the
+-- physical PTE snapshot of each TCB to the final user-visible leaves.
+pub current_access : {a b : State}
+    {m : Spaces} {before h user : Cpu} {frames : ℕ → TrapContext}
+    {s t : Space} →
+    Stable m a → Switches m a b →
+    b.running ≡ true → Protected m b → before.supervisor ≡ true →
+    before.satp ≡ m.kernel → before.synced ≡ true → Resumed before b.loaded h →
+    Restored h (frames (ppn (leaf m (m.token b.current) scratch).1)) (m.token b.current) user →
+    Init s → VmSteps s t →
+    ((i : ℕ) → Live b i → Represents t m.words (root (m.token i)) i) →
+    (va q pa : ℕ) → UserAccess m.words (root user.satp) va q pa →
+    UserOwner m b.current user × Live b b.current
+    × (t.owner (pa / 4096) ≡ (b.current + 1, vpn va))
+    × (pa % 4096 ≡ va % 4096)
+    × ((p : ℕ) → s.owner p ≡ (0, 1) → pa / 4096 ≢ p)
+current_access {a} {b} {m} {before} {h} {user} {frames} {s} {t}
+               stable path active protected kernel satp synced resumed restored
+               init memory models va q pa access =
+    let execution = user_execution {m = m} {before = before} {h = h} {user = user} {frames = frames}
+                        stable path active protected kernel satp synced resumed restored in
+    let owner : UserOwner m b.current user = execution.4 in
+    let rep = models b.current execution.0 in
+    let actual : Represents t m.words (root user.satp) b.current = grind in
+    let (belongs, offset) = hardware_access {s = s} {t = t} {w = m.words}
+                {root = root user.satp} {i = b.current} init memory actual va q pa access in
+    (owner, execution.0, belongs, offset,
+       λ p reserved same. grind (reserved_prefix {p = p} reserved memory))
+
+-- The handler runs under the kernel root and walks the selected TCB's
+-- *user* table explicitly. A positive software permission check gives an
+-- ownership conclusion even for W-only encodings that hardware rejects.
+pub handler_access : {s t : Space} {m : Spaces} {u : Cpu} {i : ℕ} →
+    UserOwner m i u → Init s → VmSteps s t →
+    Represents t m.words (root (m.token i)) i →
+    (va q pa : ℕ) → translate m.words (root u.satp) va q ≡ (true, pa) →
+    (t.owner (pa / 4096) ≡ (i + 1, vpn va)) ×
+    ((p : ℕ) → s.owner p ≡ (0, 1) → pa / 4096 ≢ p)
+handler_access {s} {t} {m} {u} {i} user init memory models va q pa access =
+    let actual : Represents t m.words (root u.satp) i = grind in
+    let owner = software_access {s = s} {t = t} {w = m.words}
+                   {root = root u.satp} {i = i} init memory actual va q grind in
+    (grind, λ p reserved same. grind (reserved_prefix {p = p} reserved memory))

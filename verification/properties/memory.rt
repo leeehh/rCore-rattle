@@ -1,0 +1,14 @@
+use crate::{kernel, platform::Model};
+
+// Observe the memory exactly at completion of the clear, before the logger
+// can use any globals. Both the address and the old byte are unrestricted.
+#[total]
+pub fn clear_bss(start: u64, end: u64, address: u64, value: u8)
+    requires { start ≤ end }
+{
+    let mut board = Model::new(start, end, address, value, 0);
+    kernel::bss::clear(&mut board, start, end);
+    prove! { start ≤ address → address < end → board.memory.value ≡ 0 };
+    prove! { address < start → board.memory.value ≡ value };
+    prove! { end ≤ address → board.memory.value ≡ value };
+}

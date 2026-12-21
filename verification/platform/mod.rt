@@ -1,0 +1,174 @@
+//! Connect the kernel's HAL contract to the board models.
+pub mod process;
+pub mod catalog;
+pub mod frames;
+pub mod walk;
+pub mod switch;
+pub mod memory;
+pub mod timer;
+pub mod elf;
+#[macro_use]
+pub mod console;
+pub mod sbi;
+
+use crate::hal::{Layout, Platform};
+use self::memory::Memory;
+use self::console::Console;
+use self::sbi::Reset;
+
+#[derive(Drop)]
+pub struct Model {
+    pub memory: Memory,
+    pub layout: Layout,
+    pub console: Console,
+    pub device: Reset,
+    pub stvec: u64,
+    pub init_ready: bool,
+    pub visible: bool,
+}
+
+impl Model {
+    /// Model a single boot with image-relative addresses and logging off.
+    /// The caller sees only the bounds and initial state guaranteed by the HAL.
+    #[total]
+    pub fn at_boot() -> (Model, u64, u64, u8)
+        ensures bounds { result.1 ≤ result.2 × result.3 ≤ 5 }
+        ensures window { result.0.memory.cursor ≡ result.1 × result.0.memory.end ≡ result.2 }
+        ensures cold { result.0.console.stage ≡ specs.cold × result.0.console.remaining ≡ result.3 }
+        ensures idle { result.0.device.sent ≡ false }
+    {
+        let start = 0x14000u64;
+        let end = 0x50000u64;
+        let ceiling = 0u8;
+        (Model::new(start, end, start, 255, ceiling), start, end, ceiling)
+    }
+
+    #[total]
+    pub fn new(start: u64, end: u64, address: u64, value: u8, ceiling: u8) -> Model
+        ensures window { result.memory.cursor ≡ start × result.memory.end ≡ end }
+        ensures observer { result.memory.address ≡ address × result.memory.value ≡ value }
+        ensures console { result.console.stage ≡ specs.cold × result.console.remaining ≡ ceiling }
+        ensures idle { result.device.sent ≡ false × result.device.command ≡ 0 }
+    {
+        Model {
+            // Sample ranges for the concrete boot. Kernel proofs quantify over
+            // all layouts returned by the HAL, including arbitrary stack bounds.
+            layout: Layout {
+                text: (0, 0x2000),
+                rodata: (0x2000, 0x3000),
+                data: (0x3000, 0x4000),
+                stack: (0x4000, 0x14000),
+                bss: (start, end),
+            },
+            memory: Memory { cursor: start, end, address, value },
+            console: Console { stage: 0, remaining: ceiling },
+            stvec: 0,
+            init_ready: false,
+            visible: false,
+            device: Reset { sent: false, command: 0 },
+        }
+    }
+}
+
+impl Platform for Model {
+    ghost next = { λ p. p.memory.cursor };
+    ghost limit = { λ p. p.memory.end };
+    ghost watch = { λ p. p.memory.address };
+    ghost byte = { λ p. p.memory.value };
+    ghost phase = { λ p. cond p.device.sent specs.sent p.console.stage };
+    ghost pending = { λ p. p.console.remaining };
+    ghost symbols = { λ p. p.layout };
+    ghost vector = { λ p. p.stvec };
+    ghost queued = { λ p. p.init_ready };
+    ghost synced = { λ p. p.visible };
+    ghost status = { λ p. p.device.command };
+
+    #[total]
+    fn write(&mut self, address: u64, value: u8) {
+        self.memory.write(address, value);
+    }
+
+    #[total]
+    fn init_log(&mut self, ceiling: u8) {
+        self.console.init_log(ceiling);
+    }
+
+    #[total]
+    fn layout(&self) -> Layout {
+        Layout {
+            text: self.layout.text,
+            rodata: self.layout.rodata,
+            data: self.layout.data,
+            stack: self.layout.stack,
+            bss: self.layout.bss,
+        }
+    }
+
+    #[total]
+    fn print(&mut self, args: crate::Arguments<'_>) {
+        self.console.print(args, &self.layout);
+    }
+
+    #[total]
+    fn init_heap(&mut self) {
+        self.console.stage = 4;
+    }
+
+    #[total]
+    fn activate_kernel(&mut self) {
+        self.console.stage = 7;
+    }
+
+    #[total]
+    fn init_trap(&mut self) {
+        self.stvec = 0x100;
+        self.console.stage = 5;
+    }
+
+    #[total]
+    fn create_init(&mut self) {
+        self.init_ready = true;
+        self.visible = false;
+        self.console.stage = 6;
+    }
+
+    #[total]
+    fn sync_stacks(&mut self) {
+        self.visible = true;
+        self.console.stage = 8;
+    }
+
+    #[total]
+    fn report_panic(&mut self) {
+        self.console.report_panic();
+    }
+
+    #[total]
+    fn request_exit(&mut self, command: u32) {
+        self.device.submit(command);
+    }
+}
+
+#[total]
+pub fn start(board: Model)
+    requires { board.console.stage ≡ specs.trap_ready × board.device.sent ≡ false }
+    requires { board.init_ready ≡ true × board.visible ≡ true }
+    requires { bit_and board.stvec 3 ≡ 0 }
+{
+    let mut clock = timer::Timer::new(0, crate::hal::timer::slice_ticks(), true);
+    crate::kernel::timer::init(&mut clock);
+    prove! { clock.armed ≡ true };
+    // A single runnable slot, the already published initproc.
+    let (score, priority) = crate::kernel::process::defaults();
+    let mut ready = switch::ready::Pair {
+        ids: [0, 0], strides: [score, 0], prios: [priority, 0],
+        count: 1, rank: 0, selected: 0, charged: 0,
+    };
+    let chosen = crate::kernel::task::fetch(&mut ready);
+    prove! { chosen ≡ true × ready.selected ≡ 0 × ready.count ≡ 0 × ready.charged ≡ 4096 };
+    // The initial stack allocator supplies stack 0 in this boot instance.
+    let layout = crate::kernel::mm::elf::layout(0x8138);
+    let cpu = switch::start(0, 0, layout.2, 0x8000_0000_0008_2300,
+                            0x8000_0000_0008_2200, 0, 0x8020_4000, 0x8020_5000);
+    prove! { cpu.supervisor ≡ false × cpu.pc ≡ 0 × cpu.sp ≡ 0xc000 × cpu.synced ≡ true };
+}

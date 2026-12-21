@@ -1,0 +1,35 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.Path use ◌≡◌
+from Rattle.rcore.specs.Walk use Plan, copy, Words, translate
+
+abbrev pub operation : ℕ → ℕ
+operation id =
+    cond (eqb id 64) 1 (
+    cond (eqb id 93) 2 (
+    cond (eqb id 124) 3 (
+    cond (eqb id 169) 4 (
+    cond (eqb id 214) 5 (
+    cond (eqb id 215) 6 (
+    cond (eqb id 222) 7 (
+    cond (eqb id 63) 8 (
+    cond (eqb id 140) 9 (
+    cond (eqb id 172) 10 (
+    cond (eqb id 220) 11 (
+    cond (eqb id 221) 12 (
+    cond (eqb id 260) 13 (
+    cond (eqb id 400) 14 (
+    0))))))))))))))
+
+abbrev pub status_byte : Plan → ℕ → ℕ → ℕ → ℕ
+status_byte p code watch old =
+    let first = copy p.1 0 p.2 code 0 watch old
+    in cond p.0 (cond (eqb p.2 4) first (copy p.3 p.2 (4 - p.2) code 0 watch first)) old
+
+-- A name is a finite sequence including its trailing NUL. The byte
+-- function of physical memory is observed only at translated addresses.
+abbrev pub Prefix : Words → (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ → ℕ → Type 0
+Prefix words ram file root start n = (i : ℕ) → i < n →
+    let pa = translate words root (start + i) 2
+    in (pa.0 ≡ true) × (ram pa.1 ≡ file i)

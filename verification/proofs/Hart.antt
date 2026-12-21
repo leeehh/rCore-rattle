@@ -1,0 +1,32 @@
+from native.Bits use bit_and-two-pow, bit_and-bit_or_distrib_right, bit_and_assoc, bit_and-zero, zero-bit_or
+from native.Bool use eqb
+from std.Bool use cond
+from Rattle.rcore.specs.Hart use on_trap, on_return, Context, Owns
+from Rattle.rcore.specs.Hart use Cpu, Live, Resumed, InKernel, Restored, TrapContext, pushed, entered
+from RattleSep.Adequate.Seats {0} use get-set_same, get-set_other
+from Prim.Native.Nat use ℕ, bit_and, ◌≤◌, ◌+◌, ◌<◌, ◌*◌
+from native.List use length, length-set, get_elem?, set
+from std.Path use ◌≡◌, refl, ◌∙◌
+from std.Option use some
+from std.Logic use ◌≢◌
+
+pub unique_owner : {base i j : ℕ} {ctx : Context} →
+    Owns base i ctx → Owns base j ctx → i ≡ j
+unique_owner one two = omega
+
+-- Only the saved SIE decides SPIE on entry.
+pub previous_enable : (s : ℕ) →
+    bit_and (on_trap s) 32 ≡ cond (eqb (bit_and s 2) 0) 0 32
+previous_enable s =
+    simp (bit_and-bit_or_distrib_right, bit_and_assoc, bit_and-zero, zero-bit_or) grind_qf
+
+pub next_enable : (s : ℕ) →
+    bit_and (on_return s) 2 ≡ cond (eqb (bit_and s 32) 0) 0 2
+next_enable s =
+    simp (bit_and-bit_or_distrib_right, bit_and_assoc, bit_and-zero, zero-bit_or) grind_qf
+
+-- SRET restores the old supervisor interrupt-enable bit even when other
+-- status bits are implementation-defined in this model.
+pub interrupt_enable : (s : ℕ) →
+    bit_and (on_return (on_trap s)) 2 ≡ bit_and s 2
+interrupt_enable s = grind (previous_enable s, next_enable (on_trap s), bit_and-two-pow 1 s)

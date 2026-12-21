@@ -24,6 +24,12 @@ fn insert_app_data() -> Result<()> {
         })
         .collect();
     apps.sort();
+    assert!(
+        apps.iter().any(|name| name == "ch5b_initproc"),
+        "missing initproc"
+    );
+    assert!(apps.windows(2).all(|p| p[0] != p[1]), "duplicate ELF name");
+    assert!(apps.iter().all(|name| name.is_ascii() && !name.is_empty()));
 
     writeln!(
         f,

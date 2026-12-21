@@ -1,0 +1,9 @@
+//! Built-ins used by the RV64 ABI conversions and the board timebase.
+
+#[intrinsic = "truncating_cast"]
+#[lang = "truncating_cast"]
+pub fn truncating_cast<From, To>(value: From) -> To;
+
+#[intrinsic = "overflowing_mul"]
+#[lang = "overflowing_mul"]
+pub fn overflowing_mul<T, Pair>(left: T, right: T) -> Pair;
