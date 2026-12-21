@@ -1,0 +1,16 @@
+use crate::kernel::{syscall, trap};
+
+/// An ecall with trace(2,id) sees the row after the current request.
+#[total]
+pub fn query(frame: &mut trap::TrapContext, row: &mut crate::platform::counters::Row)
+    requires call { frame.old.a7 ≡ 410 × frame.old.a0 ≡ 2 × frame.old.sepc + 4 < 2 ^ 64 }
+    ensures saved { frame.new.sepc ≡ frame.old.sepc + 4 × frame.new.sp ≡ frame.old.sp }
+    ensures row { row.new.counts ≡ specs.syscall.recorded row.old.counts 410 }
+    ensures reply { frame.new.a0 ≡ specs.syscall.at_id row.new.counts frame.old.a1 }
+{
+    let event = trap::dispatch(frame, 8);
+    let operation = syscall::enter(row, frame.a7);
+    prove! { event ≡ 1 × operation ≡ 8 };
+    let count = syscall::query(row, frame.a1);
+    trap::return_value(frame, count);
+}

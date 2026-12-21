@@ -1,0 +1,56 @@
+from Rattle.rcore.specs.Frames use Issued, StackOk, Take, popped, top, Keeps, idle, allocate, recycle
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from std.List use List, [], ◌∷◌
+from std.Bool use false
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌, ◌⊎◌
+
+-- The concrete selection precondition follows from the whole stack.
+pub legal_head : {lo cursor limit : ℕ} → (stack : List ℕ) →
+    StackOk lo cursor stack → cursor ≤ limit →
+    (lo ≤ cursor) × ((top limit stack ≡ limit) ⊎ (lo ≤ top limit stack × top limit stack < cursor))
+legal_head [] ok bounds = grind
+legal_head (h ∷ tail) ok bounds = grind
+
+-- Allocating a page makes it issued and preserves every previously
+-- outstanding tracker. The exclusive limit is the no-frame sentinel.
+pub issued_once : {lo cursor limit ppn next : ℕ} → (stack : List ℕ) →
+    StackOk lo cursor stack → cursor ≤ limit → Take cursor limit stack ppn next →
+    ppn < limit →
+    StackOk lo next (popped stack) × (next ≤ limit)
+    × Issued lo next (popped stack) ppn
+    × ((q : ℕ) → Issued lo cursor stack q → q ≢ ppn × Issued lo next (popped stack) q)
+issued_once [] ok bounds take available = grind
+issued_once (h ∷ tail) ok bounds take available = grind
+
+-- A returned frame is no longer eligible for release. All other live
+-- frames retain their credentials, and the next allocation takes it first.
+pub returned : {lo cursor limit p : ℕ} → (stack : List ℕ) →
+    StackOk lo cursor stack → cursor ≤ limit → Issued lo cursor stack p →
+    StackOk lo cursor (p ∷ stack) × (Issued lo cursor (p ∷ stack) p → ⊥)
+    × ((q : ℕ) → Issued lo cursor stack q → q ≢ p → Issued lo cursor (p ∷ stack) q)
+    × ((q next : ℕ) → Take cursor limit (p ∷ stack) q next → q ≡ p × next ≡ cursor)
+returned stack ok bounds live = grind
+
+-- Liveness is stable for arbitrary finite allocator histories, and a live
+-- frame is distinct from any subsequent allocation until it is returned.
+pub kept_live : {lo limit p cursor last : ℕ} {stack final : List ℕ} →
+    StackOk lo cursor stack → cursor ≤ limit → Issued lo cursor stack p →
+    Keeps lo limit p cursor stack last final →
+    StackOk lo last final × (last ≤ limit) × Issued lo last final p
+kept_live ok bounds live idle = (ok, bounds, live)
+kept_live {p = p} {stack = stack} ok bounds live (allocate take available more) =
+    let (valid, fits, _, other) = issued_once stack ok bounds take available in
+    kept_live valid fits (other p live).1 more
+kept_live {p = p} {stack = stack} ok bounds live (recycle release distinct more) =
+    let (valid, _, other, _) = returned stack ok bounds release in
+    kept_live valid bounds (other p live distinct) more
+
+pub not_reissued : {lo limit p cursor last : ℕ} {stack final : List ℕ} →
+    StackOk lo cursor stack → cursor ≤ limit → Issued lo cursor stack p →
+    Keeps lo limit p cursor stack last final →
+    (q next : ℕ) → Take last limit final q next → q < limit → p ≢ q
+not_reissued {p = p} {final = final} ok bounds live history q next take available =
+    let (valid, fits, issued) = kept_live ok bounds live history in
+    let (_, _, _, other) = issued_once final valid fits take available in
+    (other p issued).0

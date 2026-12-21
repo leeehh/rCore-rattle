@@ -1,0 +1,135 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.rcore.specs.Elf use loaded
+from Rattle.rcore.crate.given use
+    kernel-mm-elf-load-given,
+    kernel-bss-clear-given,
+    kernel-boot-prepare-given,
+    kernel-mm-frames-clear-given,
+    kernel-mm-frames-map-given,
+    kernel-mm-frames-unmap-given,
+    kernel-mm-frames-inspect-given,
+    kernel-task-impl-Scheduler-find_next-given,
+    properties-switch-populate-given,
+    kernel-mm-walk-readable-given,
+    kernel-mm-walk-write-given
+from std.Bool use false, true
+from Prim.Native.Nat use ◌<◌, ◌+◌, ◌-◌, ◌≤◌, ◌*◌, bit_or, ◌%◌
+from std.Path use ◌≡◌
+from Rattle.rcore.specs use cold, cleared
+from Rattle.rcore.specs.Frames use Matches, changed
+from Rattle.rcore.specs.Switch use InRange, Skipped, Initialized
+from Rattle.rcore.specs.Walk use Readable, translate
+from std.Logic use ◌⊎◌
+
+abbrev pub kernel-bss-clear {𝓁} : (generics : _) → kernel-bss-clear-given {𝓁, _} generics
+kernel-bss-clear generics = record {
+  loop-offset = λ now.
+      (now.offset ≤ now.count)
+      × (generics.P-Platform.watch now.port.old ≡ generics.P-Platform.watch now.args.port.old)
+      × (generics.P-Platform.byte now.port.old ≡ cleared now.start (now.start + now.offset)
+           (generics.P-Platform.watch now.args.port.old) (generics.P-Platform.byte now.args.port.old))
+      × (generics.P-Platform.phase now.port.old ≡ cold)
+      × (generics.P-Platform.pending now.port.old ≡ generics.P-Platform.pending now.args.port.old)
+      × (now.start + now.count ≡ now.end)
+      × (generics.P-Platform.next now.port.old ≡ now.start + now.offset)
+      × (generics.P-Platform.limit now.port.old ≡ now.end);
+  loop-offset-measure = λ now. now.count - now.offset;
+}
+
+
+abbrev pub kernel-boot-prepare {𝓁} : (g : _) → kernel-boot-prepare-given {𝓁, _} g
+kernel-boot-prepare g = record {
+  loop-index = λ now.
+      (now.index ≤ now.total)
+      × (g.I-Images.count now.images.old ≡ now.index)
+      × (g.I-Images.total now.images.old ≡ now.total)
+      × (g.I-Images.synced now.images.old ≡ false);
+  loop-index-measure = λ now. now.total - now.index;
+}
+
+abbrev pub kernel-mm-elf-load {𝓁} : (g : _) → kernel-mm-elf-load-given {𝓁, _} g
+kernel-mm-elf-load g = record {
+  loop-offset = λ now.
+      (now.offset ≤ 4096)
+      × (g.P-Page.watch now.page.old ≡ g.P-Page.watch now.args.page.old)
+      × (g.P-Page.source now.page.old ≡ g.P-Page.source now.args.page.old)
+      × (g.P-Page.size now.page.old ≡ now.size)
+      × (g.P-Page.byte now.page.old ≡ loaded now.offset now.size
+           (g.P-Page.watch now.args.page.old) (g.P-Page.source now.args.page.old)
+           (g.P-Page.byte now.args.page.old));
+  loop-offset-measure = λ now. 4096 - now.offset;
+}
+
+abbrev pub kernel-mm-frames-clear {𝓁} : (g : _) → kernel-mm-frames-clear-given {𝓁, _} g
+kernel-mm-frames-clear g = record {
+  loop-offset = λ n.
+      (n.offset ≤ 4096) × (g.P-Fresh.watch n.port.old ≡ g.P-Fresh.watch n.args.port.old)
+      × (g.P-Fresh.byte n.port.old ≡ changed 0 n.offset (g.P-Fresh.watch n.args.port.old) (g.P-Fresh.byte n.args.port.old) 0);
+  loop-offset-measure = λ n. 4096 - n.offset;
+}
+
+abbrev pub kernel-mm-frames-map {𝓁} : (g : _) → kernel-mm-frames-map-given {𝓁, _} g
+kernel-mm-frames-map g = record {
+  loop-vpn = λ n.
+      (n.start ≤ n.vpn) × (n.vpn ≤ n.end) × (n.end ≤ 0x8000000)
+      × (g.P-Pages.cursor n.port.old ≡ n.vpn) × (g.P-Pages.staged n.port.old ≡ false)
+      × (g.P-Pages.tables n.port.old ≤ 2 * (n.vpn - n.start))
+      × (g.P-Pages.watch n.port.old ≡ g.P-Pages.watch n.args.port.old)
+      × (g.P-Pages.flags n.port.old ≡ changed n.start n.vpn (g.P-Pages.watch n.args.port.old) (g.P-Pages.flags n.args.port.old) (bit_or n.flags 1));
+  loop-vpn-measure = λ n. n.end - n.vpn;
+}
+
+abbrev pub kernel-mm-frames-unmap {𝓁} : (g : _) → kernel-mm-frames-unmap-given {𝓁, _} g
+kernel-mm-frames-unmap g = record {
+  loop-vpn = λ n.
+      (n.start ≤ n.vpn) × (n.vpn ≤ n.end) × (n.end ≤ 0x8000000)
+      × (g.P-Pages.cursor n.port.old ≡ n.vpn) × (g.P-Pages.staged n.port.old ≡ false)
+      × (g.P-Pages.tables n.port.old ≡ g.P-Pages.tables n.args.port.old)
+      × (g.P-Pages.watch n.port.old ≡ g.P-Pages.watch n.args.port.old)
+      × (g.P-Pages.flags n.port.old ≡ changed n.start n.vpn (g.P-Pages.watch n.args.port.old) (g.P-Pages.flags n.args.port.old) 0);
+  loop-vpn-measure = λ n. n.end - n.vpn;
+}
+
+abbrev pub kernel-mm-frames-inspect {𝓁} : (g : _) → kernel-mm-frames-inspect-given {𝓁, _} g
+kernel-mm-frames-inspect g = record {
+  loop-vpn = λ n.
+      (n.start ≤ n.vpn) × (n.vpn ≤ n.end) × (n.end ≤ 0x8000000)
+      × Matches (g.P-LeafView.present n.view.now) n.start n.vpn n.required;
+  loop-vpn-measure = λ n. n.end - n.vpn;
+}
+
+abbrev pub kernel-task-impl-Scheduler-find_next {𝓁} : kernel-task-impl-Scheduler-find_next-given {𝓁, _}
+kernel-task-impl-Scheduler-find_next = record {
+  loop-checked = λ now.
+      InRange now.self.now × (now.checked ≤ now.self.now.total) × Skipped now.self.now now.checked;
+  loop-checked-measure = λ now. now.self.total - now.checked;
+}
+
+abbrev pub properties-switch-populate {𝓁} : properties-switch-populate-given {𝓁, _}
+properties-switch-populate = record {
+  loop-i = λ now. (now.i ≤ 64) × Initialized 0xffff_ffff_ffff_f000 now.i now.bank.old;
+  loop-i-measure = λ now. 64 - now.i;
+}
+
+abbrev pub kernel-mm-walk-readable {𝓁} : (g : _) → kernel-mm-walk-readable-given {𝓁, _} g
+kernel-mm-walk-readable g = record {
+  loop-cursor = λ now.
+      (now.va ≤ now.cursor) × (now.cursor ≤ now.end)
+      × ((now.cursor ≡ now.va) ⊎ (now.cursor % 4096 ≡ 0) ⊎ (now.cursor ≡ now.end))
+      × Readable (g.P-PhysMem.words now.mem.now) now.root now.va now.cursor;
+  loop-cursor-measure = λ now. now.end - now.cursor;
+}
+
+abbrev pub kernel-mm-walk-write {𝓁} : (g : _) → kernel-mm-walk-write-given {𝓁, _} g
+kernel-mm-walk-write g = record {
+  loop-cursor = λ now.
+      (now.va ≤ now.cursor) × (now.cursor ≤ now.end)
+      × ((now.cursor ≡ now.va) ⊎ (now.cursor % 4096 ≡ 0) ⊎ (now.cursor ≡ now.end))
+      × (g.O-Output.count now.out.old ≡ now.cursor - now.va)
+      × (g.O-Output.watch now.out.old ≡ g.O-Output.watch now.args.out.old)
+      × (g.O-Output.watch now.out.old < now.cursor - now.va →
+          translate (g.P-PhysMem.words now.mem.now) now.root (now.va + g.O-Output.watch now.out.old) 2
+          ≡ (true, g.O-Output.source now.out.old));
+  loop-cursor-measure = λ now. now.end - now.cursor;
+}

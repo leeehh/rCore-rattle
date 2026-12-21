@@ -1,0 +1,75 @@
+from std.Logic use ◌≢◌
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from native.Bool use eqb, leb, ltb
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+from RattleGenerated.Prelude use ◌%◌
+
+-- 0 = invalid, 1 = empty, 2 = nonempty and authorized. The positive
+-- canonical half and the negative canonical half must never be joined.
+abbrev pub fits : ℕ → ℕ → Bool
+fits start last = cond (ltb start 0x4000000000) (ltb last 0x4000000000)
+                    (leb 0xffffffc000000000 start && leb last 0xffffffffffffe000)
+
+abbrev pub rounded : ℕ → ℕ
+rounded x = x + 4095 - ((x + 4095) % 4096)
+
+abbrev pub disposition : ℕ → ℕ → ℕ → ℕ
+disposition start len prot =
+    cond (eqb (start % 4096) 0 && ltb 0 prot && leb prot 7)
+      (cond (eqb len 0) 1
+        (cond (fits start (rounded (start + len))) 2 0)) 0
+
+-- A single arbitrary leaf / byte projection. Outside the changed prefix the
+-- previous value is preserved, even on allocation failure.
+abbrev pub changed : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+changed start stop watch old value =
+    cond (leb start watch && ltb watch stop) value old
+
+abbrev pub Matches : (ℕ → Bool) → ℕ → ℕ → Bool → Type 0
+Matches entries start stop required =
+    (i : ℕ) → start ≤ i → i < stop → entries i ≡ required
+
+-- The abstract stack is ordered with the next recycled PPN at its head.
+-- Only issued frames can be returned. Membership counts, bounds and LIFO
+-- order are retained independently of the concrete Vec representation.
+abbrev pub on_stack : ℕ → List ℕ → Bool
+on_stack p [] = false
+on_stack p (h ∷ tail) = cond (eqb p h) true (on_stack p tail)
+
+abbrev pub Issued : ℕ → ℕ → List ℕ → ℕ → Type 0
+Issued lo cursor stack p = (lo ≤ p) × (p < cursor) × (on_stack p stack ≡ false)
+
+abbrev pub StackOk : ℕ → ℕ → List ℕ → Type 0
+StackOk lo cursor [] = lo ≤ cursor
+StackOk lo cursor (h ∷ tail) = Issued lo cursor tail h × StackOk lo cursor tail
+
+abbrev pub top : ℕ → List ℕ → ℕ
+top limit [] = limit
+top limit (h ∷ _) = h
+
+abbrev pub popped : List ℕ → List ℕ
+popped [] = []
+popped (_ ∷ tail) = tail
+
+-- Exact output of select and the stack update of its storage adapter.
+abbrev pub Take : ℕ → ℕ → List ℕ → ℕ → ℕ → Type 0
+Take cursor limit stack ppn next =
+    let head = top limit stack in
+    (ppn ≡ cond (ltb head limit) head cursor)
+    × (next ≡ cond (eqb head limit && ltb cursor limit) (cursor + 1) cursor)
+
+-- A finite allocator history in which the tracked PPN has not been
+-- returned. The other allocations and returns may interleave arbitrarily.
+pub data Keeps : ℕ → ℕ → ℕ → ℕ → List ℕ → ℕ → List ℕ → Type 0 where
+  idle : {lo limit p cursor : ℕ} {stack : List ℕ} →
+      Keeps lo limit p cursor stack cursor stack
+  allocate : {lo limit p cursor next last q : ℕ} {stack final : List ℕ} →
+      Take cursor limit stack q next → q < limit →
+      Keeps lo limit p next (popped stack) last final →
+      Keeps lo limit p cursor stack last final
+  recycle : {lo limit p cursor last q : ℕ} {stack final : List ℕ} →
+      Issued lo cursor stack q → p ≢ q →
+      Keeps lo limit p cursor (q ∷ stack) last final →
+      Keeps lo limit p cursor stack last final

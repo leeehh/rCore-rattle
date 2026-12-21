@@ -1,0 +1,26 @@
+from native.List use get_or, set
+from std.List use List
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb, ltb
+from std.Bool use cond
+
+abbrev pub at_id : List ℕ → ℕ → ℕ
+at_id row id = cond (ltb id 500) (get_or row id 0) 0
+
+abbrev pub inc : ℕ → ℕ
+inc n = cond (eqb n 0xffff_ffff_ffff_ffff) 0 (n + 1)
+
+abbrev pub recorded : List ℕ → ℕ → List ℕ
+recorded row id = cond (ltb id 500) (set row id (inc (at_id row id))) row
+
+-- The numeric tags have no overlap with scheduler decisions.
+abbrev pub operation : ℕ → ℕ
+operation id =
+    cond (eqb id 64) 1
+   (cond (eqb id 93) 2
+   (cond (eqb id 124) 3
+   (cond (eqb id 169) 4
+   (cond (eqb id 214) 5
+   (cond (eqb id 215) 6
+   (cond (eqb id 222) 7
+   (cond (eqb id 410) 8 0)))))))

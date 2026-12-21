@@ -1,0 +1,14 @@
+#[derive(Drop)]
+pub struct Row {
+    pub counts: [u64; 500],
+}
+
+impl crate::hal::Counters for Row {
+    ghost counts = { λ r. r.counts };
+
+    #[total]
+    fn get_count(&self, id: u64) -> u64 { self.counts[id as usize] }
+
+    #[total]
+    fn put_count(&mut self, id: u64, value: u64) { self.counts[id as usize] = value; }
+}

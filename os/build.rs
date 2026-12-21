@@ -24,6 +24,7 @@ fn insert_app_data() -> Result<()> {
         })
         .collect();
     apps.sort();
+    assert!((1..=64).contains(&apps.len()), "expected 1 to 64 user ELFs");
 
     writeln!(
         f,

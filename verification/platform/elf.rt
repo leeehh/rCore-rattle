@@ -1,0 +1,27 @@
+//! A projection of the source image and one private physical page.
+#[derive(Drop)]
+pub struct Page {
+    pub size: u64,
+    pub watch: u64,
+    pub source: u8,
+    pub byte: u8,
+}
+
+impl crate::hal::elf::Page for Page {
+    ghost size = { λ p. p.size };
+    ghost watch = { λ p. p.watch };
+    ghost source = { λ p. p.source };
+    ghost byte = { λ p. p.byte };
+
+    #[total]
+    fn read(&self, offset: u64) -> u8 {
+        if offset == self.watch { self.source } else { 0 }
+    }
+
+    #[total]
+    fn write(&mut self, offset: u64, value: u8) {
+        if offset == self.watch {
+            self.byte = value;
+        }
+    }
+}

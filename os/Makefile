@@ -4,7 +4,9 @@ MODE := release
 KERNEL_ELF := target/$(TARGET)/$(MODE)/os
 KERNEL_BIN := $(KERNEL_ELF).bin
 DISASM_TMP := target/$(TARGET)/$(MODE)/asm
-OFFLINE :=
+
+# Keep the caller's PATH first, then look for QEMU, Rattle and cargo-binutils.
+export PATH := $(PATH):/usr/local/bin:$(HOME)/.local/bin:$(or $(CARGO_HOME),$(HOME)/.cargo)/bin
 
 # BOARD
 BOARD := qemu
@@ -23,7 +25,7 @@ KERNEL_ENTRY_PA := 0x80200000
 OBJDUMP := rust-objdump --arch-name=riscv64
 OBJCOPY := rust-objcopy --binary-architecture=riscv64
 
-CHAPTER ?= $(shell git rev-parse --abbrev-ref HEAD | sed -E 's/ch([0-9])/\1/')
+CHAPTER ?= 4
 TEST ?= $(CHAPTER)
 BASE ?= 1
 
@@ -35,7 +37,7 @@ build: env $(KERNEL_BIN)
 env:
 ifeq ($(OFFLINE),)
 	(rustup target list | grep "riscv64gc-unknown-none-elf (installed)") || rustup target add $(TARGET)
-	cargo install cargo-binutils --locked
+	@command -v rust-objcopy >/dev/null || cargo install cargo-binutils --locked
 	rustup component add rust-src
 	rustup component add llvm-tools-preview
 endif
@@ -44,7 +46,7 @@ $(KERNEL_BIN): kernel
 	@$(OBJCOPY) $(KERNEL_ELF) --strip-all -O binary $@
 
 kernel:
-	@make -C ../user build TEST=$(TEST) CHAPTER=$(CHAPTER) BASE=$(BASE)
+	@$(MAKE) -C ../user build TEST=$(TEST) CHAPTER=$(CHAPTER) BASE=$(BASE)
 	@echo Platform: $(BOARD)
 	@cargo build $(MODE_ARG)
 
@@ -81,3 +83,22 @@ gdbclient:
 	@riscv64-unknown-elf-gdb -ex 'file $(KERNEL_ELF)' -ex 'set arch riscv:rv64' -ex 'target remote localhost:1234'
 
 .PHONY: build env kernel clean disasm disasm-vim run-inner gdbserver gdbclient
+
+# Verify the production kernel and HAL contracts using a model of board requests.
+.PHONY: mir verify dual check check-bss check-trap
+mir verify:
+	python3 ../verification/run.py $@
+
+dual: build verify
+
+check:
+	python3 ../verification/run.py check
+	rustc --edition=2021 --test ../verification/tests.rs -o target/verification/tests
+	target/verification/tests
+	python3 ../verification/qemu.py
+
+check-bss:
+	python3 -B ../verification/bss_gdb.py
+
+check-trap:
+	python3 -B ../verification/trap_gdb.py

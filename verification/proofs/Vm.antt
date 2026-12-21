@@ -1,0 +1,52 @@
+from Prim.Native.Nat use ℕ, bit_and, bit_or, ◌+◌, ◌/◌, ◌%◌, ◌*◌
+from std.Path use ◌≡◌, refl
+from std.Bool use true
+from native.Bits use bit_and_assoc, bit_and_comm, bit_and-bit_or_self
+from Rattle.rcore.specs.Walk use Words, lookup, ppn, translate, soft, hardware
+from Rattle.rcore.specs.Vm use Space, Valid, Init, VmStep, VmSteps, Represents, UserAccess,
+    reserve, install, revoke, release, retain, begin, next, vpn
+
+pub initial : {s : Space} → Init s → Valid s
+initial h i v user = absurd (h i v user)
+
+pub preserve : {s t : Space} → Valid s → VmStep s t → Valid t
+preserve valid (reserve s i v p free) j u user =
+    grind (valid j u user)
+preserve valid (install s i v e owned empty) j u user =
+    grind (valid j u)
+preserve valid (revoke s i v) j u user = grind (valid j u)
+preserve valid (release s i v p owned empty) j u user =
+    grind (valid j u user)
+preserve valid (retain s) j u user = valid j u user
+
+pub invariant : {s t : Space} → Valid s → VmSteps s t → Valid t
+invariant valid (begin _) = valid
+invariant valid (next step rest) = invariant (preserve valid step) rest
+
+-- Two simultaneous user mappings of a frame must be the same slot.
+pub unique_mapping : {s : Space} → Valid s → (i j v u : ℕ) →
+    bit_and (s.leaf i v) 17 ≡ 17 → bit_and (s.leaf j u) 17 ≡ 17 →
+    ppn (s.leaf i v) ≡ ppn (s.leaf j u) → (i ≡ j) × (v ≡ u)
+unique_mapping valid i j v u a b same = grind (valid i v a, valid j u b)
+
+pub user_bit : (pte q : ℕ) → soft pte q ≡ true → bit_and pte 17 ≡ 17
+user_bit pte q allow =
+    grind (bit_and_assoc pte (bit_or 17 q) 17, bit_and_comm (bit_or 17 q) 17, bit_and-bit_or_self 17 q)
+
+pub software_access : {s t : Space} {w : Words} {root i : ℕ} →
+    Init s → VmSteps s t → Represents t w root i → (va q : ℕ) →
+    (translate w root va q).0 ≡ true →
+    t.owner ((translate w root va q).1 / 4096) ≡ (i + 1, vpn va)
+software_access {s} {t} {w} {root} {i} init path rep va q ok =
+    let h = invariant {s = s} {t = t} (initial {s = s} init) path in
+    let valid = user_bit (lookup w root va).1 q grind in
+    grind (rep va, h i (vpn va))
+
+pub hardware_access : {s t : Space} {w : Words} {root i : ℕ} →
+    Init s → VmSteps s t → Represents t w root i → (va q pa : ℕ) →
+    UserAccess w root va q pa →
+    (t.owner (pa / 4096) ≡ (i + 1, vpn va)) × (pa % 4096 ≡ va % 4096)
+hardware_access {s} {t} {w} {root} {i} init path rep va q pa ok =
+    let h = invariant {s = s} {t = t} (initial {s = s} init) path in
+    let valid = user_bit (lookup w root va).1 q grind in
+    grind (rep va, h i (vpn va))

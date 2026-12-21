@@ -1,0 +1,175 @@
+from Rattle.rcore.specs.Walk use Words, lookup, ppn
+from Rattle.rcore.specs.Hart use Cpu, TrapContext
+from std.Logic use ◌≢◌
+from Prim.Native.Nat use bit_and, ◌*◌
+
+from native.List use length, get_elem?
+from std.Option use some
+from Rattle.rcore.specs.Hart use Bank, Context, Handoff, Owns, BankOk
+pub from Rattle.rcore.types use kernel-task-Scheduler as State
+from native.Bits use test_bit
+from std.Bool use Bool, true, false, cond
+from native.Bool use ltb
+from Prim.Native.Nat use ℕ, bit_or, ◌^◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+
+-- Slots outside [0, total) are never candidates, regardless of their bits.
+abbrev pub Retired : State → ℕ → Bool
+Retired s i = test_bit s.retired i
+
+abbrev pub InRange : State → Type 0
+InRange s = (0 < s.total) × (s.total ≤ 64) × (s.current < s.total)
+
+abbrev pub SchedLive : State → Type 0
+SchedLive s = InRange s × (Retired s s.current ≡ false)
+
+abbrev pub SchedInitial : State → Type 0
+SchedInitial s = SchedLive s × (s.current ≡ 0) × (s.retired ≡ 0)
+
+-- Distance 1 is the next slot, and distance total is the old slot itself.
+abbrev pub distance : State → ℕ → ℕ
+distance s i = cond (ltb s.current i) (i - s.current) (i + s.total - s.current)
+
+abbrev pub Skipped : State → ℕ → Type 0
+Skipped s k = (i : ℕ) → i < s.total → distance s i ≤ k → Retired s i ≡ true
+
+abbrev pub Exhausted : State → Type 0
+Exhausted s = (i : ℕ) → i < s.total → Retired s i ≡ true
+
+abbrev pub First : State → ℕ → Type 0
+First s result =
+    ((result < s.total → Retired s result ≡ false × Skipped s (distance s result - 1))
+    × (result ≡ 64 → Exhausted s)
+    × (s.total ≤ result → result ≡ 64))
+
+abbrev pub marking : State → Bool → State
+marking s retire = record s {
+    retired = cond retire (bit_or s.retired (2 ^ s.current)) s.retired;
+}
+
+abbrev pub SchedStep : State → Bool → State → Type 0
+SchedStep a retire b =
+    SchedLive a × (b.total ≡ a.total)
+    × (b.retired ≡ (marking a retire).retired)
+    × First (marking a retire) b.current
+
+-- Stable boundary after the handoff or after exhausting the runnable set.
+abbrev pub SchedValid : State → Type 0
+SchedValid s = (0 < s.total) × (s.total ≤ 64)
+             × (s.current < 64 → SchedLive s)
+             × (s.total ≤ s.current → s.current ≡ 64 × Exhausted s)
+
+-- A finite path counts scheduling decisions. Syscalls which return directly
+-- are stuttering steps on this projection of the kernel.
+pub data SchedSteps : State → State → Type 0 where
+  stay : (s : State) → SchedSteps s s
+  advance : {a b c : State} {r : Bool} → SchedStep a r b → SchedSteps b c → SchedSteps a c
+
+-- The scheduler commits the new current id before __switch. Its source
+-- pointer still refers to the old continuation until the loads finish.
+abbrev pub HandoffStep : State → Bool → State → Bank → Context → Bank → Context → Type 0
+HandoffStep a retire b before live after loaded =
+    SchedStep a retire b
+  × (b.current < 64 → Handoff a.current b.current before live after loaded)
+  × (b.current ≡ 64 → after ≡ before × loaded ≡ live)
+
+-- Boundaries immediately after a context switch. If scheduling finished,
+-- there is no claim of user execution on the kernel's completion path.
+abbrev pub Stable : ℕ → State → Bank → Context → Type 0
+Stable base s bank ctx =
+    SchedValid s × BankOk base bank × (s.current < 64 → Owns base s.current ctx)
+
+-- Between scheduling decisions the user may run and the kernel may enter a
+-- new handler. The stack discipline requires this execution to stay in the
+-- same kernel-stack allocation. The continuation itself is allowed to change.
+abbrev pub SameStack : ℕ → Context → Context → Type 0
+SameStack base old live = (i : ℕ) → Owns base i old → Owns base i live
+
+pub data Switches (base : ℕ) : State → Bank → Context → State → Bank → Context → Type 0 where
+  idle : (s : State) (bank : Bank) (ctx : Context) → Switches base s bank ctx s bank ctx
+  switched : {a b c : State} {x y z : Bank} {old live loaded final : Context} {r : Bool} →
+      SameStack base old live → HandoffStep a r b x live y loaded →
+      Switches base b y loaded c z final → Switches base a x old c z final
+
+-- Only the written prefix has an owner before boot finishes.
+abbrev pub Initialized : ℕ → ℕ → Bank → Type 0
+Initialized base count bank = (length bank ≡ 64)
+    × ((i : ℕ) (c : Context) → i < count → get_elem? bank i ≡ some c → Owns base i c)
+
+abbrev pub FirstSaved : Bank → Context → Type 0
+FirstSaved bank loaded = get_elem? bank 0 ≡ some loaded
+
+-- Snapshot of the protected mappings at a user/kernel boundary.
+-- token and trap_ppn are read from TCBs. words and owner come from the
+-- page-table and frame allocator models, independently of those TCBs.
+pub record Spaces : Type 0 where
+  pub words : Words
+  pub token : ℕ → ℕ
+  pub trap_ppn : ℕ → ℕ
+  pub owner : ℕ → ℕ
+  pub bridge : ℕ
+  pub kernel : ℕ
+  pub handler : ℕ
+
+abbrev pub trampoline : ℕ
+trampoline = 0xffff_ffff_ffff_f000
+
+abbrev pub scratch : ℕ
+scratch = 0xffff_ffff_ffff_e000
+
+abbrev pub root : ℕ → ℕ
+root satp = bit_and satp 0xfff_ffff_ffff
+
+abbrev pub leaf : Spaces → ℕ → ℕ → Bool × ℕ
+leaf m satp va = lookup m.words (root satp) va
+
+-- Only V/R/W/X/U are compared here. A and D may be set by hardware.
+abbrev pub Mapped : Spaces → ℕ → ℕ → ℕ → ℕ → Type 0
+Mapped m satp va page flags =
+    ((leaf m satp va).0 ≡ true)
+  × (ppn (leaf m satp va).1 ≡ page)
+  × (bit_and (leaf m satp va).1 31 ≡ flags)
+
+abbrev pub Protected : Spaces → ℕ → Type 0
+Protected m n =
+    Mapped m m.kernel trampoline m.bridge 11
+  × ((i : ℕ) → i < n →
+       (m.token i ≢ m.kernel)
+     × (m.token i ≡ 0x8000_0000_0000_0000 + root (m.token i))
+     × Mapped m (m.token i) trampoline m.bridge 11
+     × Mapped m (m.token i) scratch (m.trap_ppn i) 7
+     × (m.owner (m.trap_ppn i) ≡ i))
+
+-- At a stable boundary the CPU itself determines the owner. The lookup
+-- is performed under its active satp. No kernel-root assumption at scratch.
+abbrev pub UserOwner : Spaces → ℕ → Cpu → Type 0
+UserOwner m i h =
+    (h.supervisor ≡ false) × (h.synced ≡ true) × (h.fetched ≡ true)
+  × (h.stvec ≡ trampoline) × (h.sscratch ≡ scratch)
+  × (h.satp ≡ m.token i)
+  × Mapped m h.satp h.stvec m.bridge 11
+  × Mapped m h.satp h.sscratch (m.trap_ppn i) 7
+  × (m.owner (ppn (leaf m h.satp h.sscratch).1) ≡ i)
+
+-- The frame is addressed through the PPN from the TCB (kernel direct map).
+abbrev pub Metadata : Spaces → ℕ → TrapContext → Type 0
+Metadata m i f =
+    (f.kernel_satp ≡ m.kernel)
+  × (f.kernel_sp + i * 12288 ≡ trampoline)
+  × (f.trap_handler ≡ m.handler)
+
+abbrev pub MatchPte : Words → ℕ → ℕ → ℕ → ℕ → Type 0
+MatchPte w satp va page flags =
+    let p = lookup w (root satp) va
+    in (p.0 ≡ true) × (p.1 < 2 ^ 54) × (ppn p.1 ≡ page) × (bit_and p.1 31 ≡ flags)
+
+-- Exactly the three translations used while switching roots. No limit
+-- on A/D changes. The two roots agree only on the trampoline page.
+abbrev pub Gate : Words → ℕ → ℕ → ℕ → ℕ → Type 0
+Gate w user kernel page bridge =
+    (user ≢ kernel)
+  × (user ≡ 0x8000_0000_0000_0000 + root user)
+  × (kernel ≡ 0x8000_0000_0000_0000 + root kernel)
+  × MatchPte w user scratch page 7
+  × MatchPte w user trampoline bridge 11
+  × MatchPte w kernel trampoline bridge 11

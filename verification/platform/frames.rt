@@ -1,0 +1,88 @@
+//! Per-offset frame projection and a fallible three-level installation.
+
+#[derive(Drop)]
+pub struct Fresh {
+    pub watch: u64,
+    pub byte: u8,
+}
+
+impl crate::hal::frames::Fresh for Fresh {
+    ghost watch = { λ f. f.watch };
+    ghost byte = { λ f. f.byte };
+
+    #[total]
+    fn clear_byte(&mut self, offset: u64) {
+        if self.watch == offset {
+            self.byte = 0;
+        }
+    }
+}
+
+/// Each port covers one operation. The count is local to that operation.
+/// Failures can occur at any VPN, before acquiring a frame or during walk.
+#[derive(Drop)]
+pub struct Pages {
+    pub cursor: u64,
+    pub watch: u64,
+    pub flags: u8,
+    pub staged: bool,
+    pub tables: u64,
+    pub no_data: u64,
+    pub no_table: u64,
+    pub levels: u8,
+    ghost sv39: { levels ≤ 2 },
+}
+
+impl crate::hal::frames::Pages for Pages {
+    ghost cursor = { λ p. p.cursor };
+    ghost watch = { λ p. p.watch };
+    ghost flags = { λ p. p.flags };
+    ghost staged = { λ p. p.staged };
+    ghost tables = { λ p. p.tables };
+
+    #[total]
+    fn reserve(&mut self, vpn: u64) -> bool {
+        self.staged = vpn != self.no_data;
+        self.staged
+    }
+
+    #[total]
+    fn install(&mut self, vpn: u64, flags_with_v: u8) -> bool {
+        if vpn == self.no_table {
+            if self.levels == 2 {
+                self.tables += 1;
+            }
+            return false;
+        }
+        self.tables += self.levels as u64;
+        if self.watch == vpn {
+            self.flags = flags_with_v;
+        }
+        self.staged = false;
+        self.cursor += 1;
+        true
+    }
+
+    #[total]
+    fn clear_leaf(&mut self, vpn: u64) {
+        if self.watch == vpn {
+            self.flags = 0;
+        }
+        self.staged = true;
+    }
+
+    #[total]
+    fn release(&mut self, vpn: u64) {
+        self.staged = false;
+        self.cursor = vpn + 1;
+    }
+}
+
+impl crate::hal::frames::LeafView for Pages {
+    ghost present = { λ p i. eqb p.watch i && eqb (bit_and p.flags 1) 1 };
+
+    #[total]
+    fn valid(&self, vpn: u64) -> bool {
+        self.watch == vpn && self.flags & 1 == 1
+    }
+}

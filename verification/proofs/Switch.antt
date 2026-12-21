@@ -1,0 +1,211 @@
+from Rattle.rcore.specs.Switch use
+   Protected, Mapped, Gate, Spaces, trampoline, scratch, leaf, UserOwner, Metadata
+from Rattle.rcore.specs.Hart use entered, pushed, Saved, InKernel
+from Rattle.rcore.specs.Walk use ppn
+
+from native.List use set, length-set, get_elem?-eq-none
+from RattleSep.Adequate.Seats {0} use get-set_same, get-set_other
+from Rattle.rcore.specs.Hart use Bank, Context, Cpu, Resumed, Owns, BankOk, get_elem?
+from Rattle.rcore.specs.Hart use Restored, TrapContext
+from Rattle.rcore.crate.proofs.Hart use handoff_owner, unique_owner
+from native.Decide use dec_lt
+from std.Option use some
+from Prim.Native.Nat use bit_and, ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌≢◌
+from native.Bits use digit_laws
+from Rattle.rcore.specs.Switch use
+   Initialized, State, SchedStep, SchedSteps, SchedValid, SchedLive, SchedInitial, Retired, Exhausted,
+   distance, stay, advance, Stable, HandoffStep, SameStack, Switches, idle, switched
+
+pub initial_valid : {s : State} → SchedInitial s → SchedValid s
+initial_valid init = grind
+
+pub scheduler_preservation : {a b : State} {r : Bool} → SchedStep a r b → SchedValid b
+scheduler_preservation step = grind
+
+pub no_resurrection : {a b : State} {r : Bool} → SchedStep a r b →
+    (i : ℕ) → Retired a i ≡ true → Retired b i ≡ true
+no_resurrection step i was = grind digit_laws
+
+pub retire_current : {a b : State} → SchedStep a true b → Retired b a.current ≡ true
+retire_current step = grind digit_laws
+
+-- No yield, preemption, or exit can change a distinct slot's status.
+pub other_unchanged : {a b : State} {r : Bool} → SchedStep a r b →
+    (i : ℕ) → i ≢ a.current → Retired b i ≡ Retired a i
+other_unchanged step i other = grind digit_laws
+
+-- If there is no successor, every admitted task has retired, and conversely.
+pub last_exit : {a b : State} {r : Bool} → SchedStep a r b →
+    (b.current ≡ 64 → Exhausted b × (r ≡ true)) × (Exhausted b → b.current ≡ 64)
+last_exit step = grind digit_laws
+
+-- Any live alternative has distance at least that of the committed choice.
+-- In particular a self-switch is legal only when no other task remains.
+pub nearest : {a b : State} {r : Bool} → SchedStep a r b →
+    (i : ℕ) → i < a.total → Retired b i ≡ false →
+    SchedLive b × (distance a b.current ≤ distance a i)
+nearest step i in_range ready = grind
+
+pub self_only : {a b : State} {r : Bool} → SchedStep a r b →
+    b.current ≡ a.current → (i : ℕ) → i < a.total → Retired b i ≡ false → i ≡ a.current
+self_only {r = r} step same i in_range ready = grind (nearest {r = r} step i in_range ready)
+
+-- The total stays fixed and each individual retirement is permanent over an
+-- arbitrarily long finite execution, including arbitrarily many self-switches.
+pub prefix : {a b : State} → SchedValid a → SchedSteps a b →
+    SchedValid b × (a.total ≡ b.total) ×
+      ((i : ℕ) → Retired a i ≡ true → Retired b i ≡ true)
+prefix valid (stay _) = (valid, refl, λ _ h. h)
+prefix valid (advance {r = r} step rest) =
+    let (good, count, keep) = prefix (scheduler_preservation {r = r} step) rest in
+    (good, grind, λ i h. keep i (no_resurrection {r = r} step i h))
+
+pub no_resume_after_exit : {a b c : State} → SchedStep a true b →
+    SchedSteps b c → c.current ≡ a.current → ⊥
+no_resume_after_exit {a = a} step rest same =
+    let (good, count, keep) = prefix (scheduler_preservation {r = true} step) rest in
+    grind (keep a.current (retire_current step))
+
+-- Each iteration installs a fresh owner without disturbing earlier slots.
+pub add_slot : {base i : ℕ} {bank : Bank} {saved : Context} →
+    i < 64 → Initialized base i bank → Owns base i saved →
+    Initialized base (i + 1) (set bank i saved)
+add_slot {base} {i} {bank} {saved} bound prefix owner =
+    (grind (length-set bank i saved), λ j c range at.
+        grind (prefix.1 j c, get-set_same bank i saved, get-set_other bank i j saved))
+
+pub full_bank : {base : ℕ} {bank : Bank} →
+    Initialized base 64 bank → BankOk base bank
+full_bank {base} {bank} init =
+    (init.0, λ i c at. init.1 i c (grind (get_elem?-eq-none bank {n = i})) at)
+
+-- Boot restores slot zero from a bank of independently initialized stacks.
+pub first_owner : {base : ℕ} {s : State} {bank : Bank} {loaded : Context} →
+    SchedInitial s → BankOk base bank → get_elem? bank 0 ≡ some loaded →
+    Stable base s bank loaded
+first_owner {s = s} {loaded = loaded} init good load =
+    (initial_valid init, good, λ _. good.1 s.current loaded grind)
+
+-- One protected handoff. During the call current already names the target,
+-- but the save uses a.current. Only after the loads is Stable re-established.
+pub handoff_preservation : {base : ℕ} {a b : State} {r : Bool}
+    {x y : Bank} {old live loaded : Context} →
+    Stable base a x old → SameStack base old live → HandoffStep a r b x live y loaded →
+    Stable base b y loaded
+handoff_preservation {base} {a} {b} {r} {x} {y} {old} {live} {loaded}
+                     stable same effect = decide (dec_lt b.current 64)
+  where
+    valid : SchedValid b
+    valid = scheduler_preservation {r = r} effect.0
+    decide : Dec (b.current < 64) → Stable base b y loaded
+    decide (yes target) =
+        let source : a.current < 64 = grind in
+        let local = same a.current (stable.2 source) in
+        let (bank, owner) = handoff_owner stable.1 local source target (effect.1 target) in
+        (valid, bank, λ _. owner)
+    decide (no stopped) =
+        let done : b.current ≡ 64 = grind in
+        let unchanged = effect.2 done in
+        (valid, grind, λ active. absurd (stopped active))
+
+-- Projection erases CPU registers and continuation stores. It preserves
+-- the complete sequence of scheduling decisions, including the final one.
+pub project : {base : ℕ} {a b : State} {x y : Bank} {old loaded : Context} →
+    Switches base a x old b y loaded → SchedSteps a b
+project (idle s _ _) = stay s
+project (switched {r = r} _ effect rest) = advance {r = r} effect.0 (project rest)
+
+pub stable_prefix : {base : ℕ} {a b : State} {x y : Bank} {old loaded : Context} →
+    Stable base a x old → Switches base a x old b y loaded → Stable base b y loaded
+stable_prefix stable (idle _ _ _) = stable
+stable_prefix {old = old} stable (switched {r = r} same effect rest) =
+    stable_prefix (handoff_preservation {r = r} {old = old} stable same effect) rest
+
+-- S2. The stack restored by the final assembly loads has exactly one
+-- possible owner. That owner is selected, admitted and never retired.
+pub unique_execution : {base : ℕ} {a b : State} {x y : Bank} {old loaded : Context} →
+    Stable base a x old → Switches base a x old b y loaded → b.current < 64 →
+    Owns base b.current loaded × (b.current < a.total) × (Retired b b.current ≡ false)
+    × ((i : ℕ) → Owns base i loaded → i ≡ b.current)
+unique_execution {base} {a} {b} {loaded = loaded} stable path active =
+    let good = stable_prefix stable path in
+    let owner = good.2 active in
+    let count = (prefix stable.0 (project path)).1 in
+    (owner, grind, grind, λ i prev. unique_owner {ctx = loaded} prev owner)
+
+-- Even if a killed task still has a saved continuation in a bank slot,
+-- no subsequent user-bound handoff can run on that task's kernel stack.
+pub exited_is_not_restored : {base : ℕ} {a b c : State} {x y z : Bank}
+    {old live loaded final : Context} →
+    Stable base a x old → SameStack base old live → HandoffStep a true b x live y loaded →
+    Switches base b y loaded c z final → c.current < 64 → Owns base a.current final → ⊥
+exited_is_not_restored {a = a} {old = old} stable same effect path active retired =
+    let next = handoff_preservation {r = true} {old = old} stable same effect in
+    let unique = (unique_execution next path active).3 a.current retired in
+    no_resume_after_exit effect.0 (project path) (grind unique)
+
+pub no_switch_after_completion : {a b : State} {r : Bool} {x y : Bank} {live loaded : Context} →
+    a.current ≡ 64 → HandoffStep a r b x live y loaded → ⊥
+no_switch_after_completion done step = grind
+
+
+-- The trap page selected through the active satp has one physical owner.
+-- Neither an equal scratch VA nor an equal user PC implies the same task.
+pub unique_user : {m : Spaces} {i j : ℕ} {h : Cpu} →
+    UserOwner m i h → UserOwner m j h → i ≡ j
+unique_user one two = grind
+
+pub separate_traps : {m : Spaces} {n i j : ℕ} →
+    Protected m n → i < n → j < n → i ≢ j →
+    (m.trap_ppn i ≢ m.trap_ppn j) × (m.token i ≢ m.token j)
+separate_traps {m} {n} {i} {j} protected left right distinct =
+    let x = protected.1 i left in
+    let y = protected.1 j right in
+    (λ same. distinct grind, λ same. distinct grind)
+
+-- Selection comes from the scheduling trace, the return token from the
+-- selected TCB and the final registers from the trampoline restore contract.
+pub user_execution : {a b : State} {x y : Bank} {old loaded : Context}
+    {m : Spaces} {before h user : Cpu} {frames : ℕ → TrapContext} →
+    Stable trampoline a x old → Switches trampoline a x old b y loaded →
+    b.current < 64 → Protected m a.total → before.supervisor ≡ true →
+    before.satp ≡ m.kernel → before.synced ≡ true → Resumed before loaded h →
+    Restored h (frames (ppn (leaf m (m.token b.current) scratch).1)) (m.token b.current) user →
+    (b.current < a.total) × (Retired b b.current ≡ false)
+    × InKernel trampoline b.current h × (h.satp ≡ m.kernel) × (h.synced ≡ true)
+    × UserOwner m b.current user
+    × (user.sp ≡ (frames (m.trap_ppn b.current)).sp)
+    × (user.pc ≡ (frames (m.trap_ppn b.current)).sepc)
+    × (user.a0 ≡ (frames (m.trap_ppn b.current)).a0)
+    × ((i : ℕ) → UserOwner m i user → i ≡ b.current)
+user_execution {a} {b} {x} {y} {old} {loaded} {m} {before} {h} {user} {frames}
+               stable path active protected kernel satp synced resumed restored =
+    let (owner, admitted, ready, unique) = unique_execution stable path active in
+    let mapping = protected.1 b.current admitted in
+    let own : UserOwner m b.current user = grind in
+    (admitted, ready, grind, grind, grind, own, grind, grind, grind, λ i claimant. unique_user {m = m} {h = user} claimant own)
+
+-- The active Trap page and the kernel direct map name the same frame.
+-- Entering supervisor mode still uses the user root until save has read
+-- all three protected words. The pending register write ends with sfence.
+pub kernel_entry : {m : Spaces} {i cause tval : ℕ} {u : Cpu}
+    {frames : ℕ → TrapContext} {saved : TrapContext} →
+    UserOwner m i u → Metadata m i (frames (m.trap_ppn i)) →
+    Saved (entered u cause tval) (frames (ppn (leaf m u.satp u.sscratch).1)) saved →
+    let k = pushed (entered u cause tval) (frames (ppn (leaf m u.satp u.sscratch).1))
+    in InKernel trampoline i k × (k.satp ≡ m.kernel) × (k.synced ≡ true)
+      × (k.pc ≡ bit_and m.handler 0xffff_ffff_ffff_fffe) × Metadata m i saved
+kernel_entry owner protected save = grind
+
+-- Checking all live preparations establishes the mapping part of S2.
+-- The frame allocator independently accounts for the private Trap page.
+pub checked_roots : {m : Spaces} {n : ℕ} → 0 < n →
+    ((i : ℕ) → i < n →
+      Gate m.words (m.token i) m.kernel (m.trap_ppn i) m.bridge) →
+    ((i : ℕ) → i < n → m.owner (m.trap_ppn i) ≡ i) →
+    Protected m n
+checked_roots nonempty gate owner =
+    (grind (gate 0 nonempty), λ i bound. grind (gate i bound, owner i bound))

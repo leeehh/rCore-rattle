@@ -1,0 +1,81 @@
+pub mod Syscall
+pub use Rattle.rcore.specs.Syscall as syscall
+pub mod Vm
+pub use Rattle.rcore.specs.Vm as vm
+pub mod Frames
+pub use Rattle.rcore.specs.Frames as frames
+pub mod Walk
+pub use Rattle.rcore.specs.Walk as walk
+pub mod Hart
+pub use Rattle.rcore.specs.Hart as hart
+pub mod Switch
+pub use Rattle.rcore.specs.Switch as switch
+pub mod Elf
+pub use Rattle.rcore.specs.Elf as elf
+from native.List use replicate
+from RattleGenerated.Prelude use pos, ◌-ℤ◌, ℤ, ◌%◌
+pub from Rattle.rcore.types use hal-Layout as Layout
+from std.List use List
+from text.TextBytes use bytes
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use cond, ◌&&◌, true, false
+
+-- Pointwise memory specification, including both sides of the frame.
+abbrev pub cleared : ℕ → ℕ → ℕ → ℕ → ℕ
+cleared start end address old = cond (leb start address && ltb address end) 0 old
+
+-- The order is enforced on the calls themselves. A port starts cold.
+abbrev pub cold : ℕ
+cold = 0
+abbrev pub ready : ℕ
+ready = 1
+abbrev pub printing : ℕ
+printing = 2
+abbrev pub panicked : ℕ
+panicked = 3
+abbrev pub heap_ready : ℕ
+heap_ready = 4
+abbrev pub trap_ready : ℕ
+trap_ready = 5
+abbrev pub images_ready : ℕ
+images_ready = 6
+abbrev pub sent : ℕ
+sent = 8
+abbrev pub vm_ready : ℕ
+vm_ready = 7
+
+-- Compare the format string byte for byte, including padding, ANSI and LF.
+abbrev pub message : ℕ → ℕ → List ℕ
+message stage n =
+    cond (eqb stage ready) (bytes "[kernel] Hello, world!\n")
+   (cond (eqb n 5) (bytes "\x1b[90m[TRACE] [kernel] .text [{:#x}, {:#x})\x1b[0m\n")
+   (cond (eqb n 4) (bytes "\x1b[32m[DEBUG] [kernel] .rodata [{:#x}, {:#x})\x1b[0m\n")
+   (cond (eqb n 3) (bytes "\x1b[34m[ INFO] [kernel] .data [{:#x}, {:#x})\x1b[0m\n")
+   (cond (eqb n 2) (bytes "\x1b[93m[ WARN] [kernel] boot_stack top=bottom={:#x}, lower_bound={:#x}\x1b[0m\n")
+                   (bytes "\x1b[31m[ERROR] [kernel] .bss [{:#x}, {:#x})\x1b[0m\n")))))
+
+abbrev pub count : ℕ → ℕ
+count stage = cond (eqb stage ready) 0 2
+
+abbrev pub first : Layout → ℕ → ℕ
+first m n =
+    cond (eqb n 5) m.text.0
+   (cond (eqb n 4) m.rodata.0
+   (cond (eqb n 3) m.«data».0
+   (cond (eqb n 2) m.stack.1 m.bss.0)))
+
+abbrev pub second : Layout → ℕ → ℕ
+second m n =
+    cond (eqb n 5) m.text.1
+   (cond (eqb n 4) m.rodata.1
+   (cond (eqb n 3) m.«data».1
+   (cond (eqb n 2) m.stack.0 m.bss.1)))
+
+abbrev pub after_line : ℕ → ℕ → ℕ
+after_line stage n = cond (eqb stage ready) n (n - 1)
+
+-- Relative to the time sample. No upper bound on firmware latency.
+abbrev pub next_deadline : ℕ → ℕ → ℕ
+next_deadline ticks span = cond (leb (ticks + span) 0xffffffffffffffff) (ticks + span) 0xffffffffffffffff

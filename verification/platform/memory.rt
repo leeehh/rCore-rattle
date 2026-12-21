@@ -1,0 +1,26 @@
+//! BSS stores observed at an arbitrary address, including outside the window.
+
+#[derive(Drop)]
+pub struct Memory {
+    pub cursor: u64,
+    pub end: u64,
+    pub address: u64,
+    pub value: u8,
+}
+
+impl Memory {
+    #[total]
+    pub fn write(&mut self, address: u64, value: u8)
+        requires at_cursor { address ≡ self.old.cursor }
+        requires inside { address < self.old.end }
+        ensures advance { self.new.cursor ≡ address + 1 }
+        ensures limit { self.new.end ≡ self.old.end }
+        ensures observer { self.new.address ≡ self.old.address }
+        ensures store { self.new.value ≡ cond (eqb address self.old.address) value self.old.value }
+    {
+        if address == self.address {
+            self.value = value;
+        }
+        self.cursor = address + 1;
+    }
+}
