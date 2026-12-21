@@ -19,6 +19,8 @@
 
 ## 构建与运行
 
+第一章只启动内核，不加载用户程序，无需运行 [setup-user.sh](scripts/setup-user.sh)。
+
 在仓库根目录执行以下命令。`make run` 会自动构建并启动 QEMU。
 
 ```bash
