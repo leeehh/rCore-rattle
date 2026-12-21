@@ -19,12 +19,13 @@
 
 ### 外部用户程序
 
-`ch2` 至 `ch8` 共用 `user/`。仅在首次安装时从仓库根目录执行以下命令。
+第 2 至 8 章共用 `user/`。首次构建前，在 rCore 仓库根目录运行[准备脚本](scripts/setup-user.sh)。
 
 ```bash
-git clone https://github.com/LearningOS/rCore-Tutorial-Test.git user
-git -C user apply ../scripts/user-nightly.patch
+./scripts/setup-user.sh
 ```
+
+脚本在缺少 `user/` 时克隆 [rCore-Tutorial-Test](https://github.com/LearningOS/rCore-Tutorial-Test)，已有仓库则复用本地源码。它按需应用 `scripts/user-nightly.patch`，已打补丁时自动跳过。切换章节后可以重复执行。
 
 ## 构建与运行
 
