@@ -1,4 +1,4 @@
-# rCore · ch9
+# rCore · ch9-rattle
 
 ## 依赖环境与工具版本
 
@@ -12,7 +12,7 @@
 | QEMU | `11.0.2`（`qemu-system-riscv64`，`virt` 机型） |
 | RustSBI | `0.4.1` Prototyper Jump，仓内已包含 `bootloader/rustsbi-qemu.bin` |
 
-`ch9` 使用仓内的 `user-ch9/`。QEMU 需支持 VirtIO 和用户模式网络，宿主机需留出 UDP 6200 和 TCP 6201 端口。
+第九章使用仓内的 `user-ch9/`，无需运行 [setup-user.sh](scripts/setup-user.sh)。QEMU 需支持 VirtIO 和用户模式网络，宿主机需留出 UDP 6200 和 TCP 6201 端口。
 
 ## 构建与运行
 
