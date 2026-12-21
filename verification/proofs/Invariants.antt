@@ -1,0 +1,77 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.rcore.crate.given use kernel-task-impl-Scheduler-find_next-given, properties-scheduler-populate-given
+from Rattle.rcore.specs.Scheduler use InRange, Skipped, Initialized
+from Rattle.rcore.crate.given use kernel-bss-clear-given, kernel-loader-load-given, kernel-loader-load_all-given
+from std.Bool use false
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
+from std.Path use ◌≡◌
+from Rattle.rcore.specs use cold, cleared, loaded, installed, slot
+
+abbrev pub kernel-bss-clear {𝓁} : (generics : _) → kernel-bss-clear-given {𝓁, _} generics
+kernel-bss-clear generics = record {
+  loop-offset = λ now.
+      (now.offset ≤ now.count)
+      × (generics.P-Platform.watch now.port.old ≡ generics.P-Platform.watch now.args.port.old)
+      × (generics.P-Platform.byte now.port.old ≡ cleared now.start (now.start + now.offset)
+           (generics.P-Platform.watch now.args.port.old) (generics.P-Platform.byte now.args.port.old))
+      × (generics.P-Platform.phase now.port.old ≡ cold)
+      × (generics.P-Platform.pending now.port.old ≡ generics.P-Platform.pending now.args.port.old)
+      × (now.start + now.count ≡ now.end)
+      × (generics.P-Platform.next now.port.old ≡ now.start + now.offset)
+      × (generics.P-Platform.limit now.port.old ≡ now.end);
+  loop-offset-measure = λ now. now.count - now.offset;
+}
+
+abbrev pub kernel-loader-load {𝓁} : (g : _) → kernel-loader-load-given {𝓁, _} g
+kernel-loader-load g = record {
+  loop-zero = λ now.
+      (now.zero ≤ 0x20000)
+      × (g.P-Window.watch now.port.old ≡ g.P-Window.watch now.args.port.old)
+      × (g.P-Window.source now.port.old ≡ g.P-Window.source now.args.port.old)
+      × (g.P-Window.byte now.port.old ≡ cleared now.base (now.base + now.zero)
+           (g.P-Window.watch now.args.port.old) (g.P-Window.byte now.args.port.old))
+      × (g.P-Window.size now.port.old ≡ now.len)
+      × (g.P-Window.cleared now.port.old ≡ now.zero)
+      × (g.P-Window.copied now.port.old ≡ 0)
+      × (g.P-Window.base now.port.old ≡ now.base);
+  loop-zero-measure = λ now. 0x20000 - now.zero;
+  loop-offset = λ now.
+      (now.offset ≤ now.len)
+      × (g.P-Window.watch now.port.old ≡ g.P-Window.watch now.args.port.old)
+      × (g.P-Window.source now.port.old ≡ g.P-Window.source now.args.port.old)
+      × (g.P-Window.byte now.port.old ≡ loaded now.base now.offset
+           (g.P-Window.watch now.args.port.old) (g.P-Window.source now.args.port.old) (g.P-Window.byte now.args.port.old))
+      × (g.P-Window.size now.port.old ≡ now.len)
+      × (g.P-Window.cleared now.port.old ≡ 0x20000)
+      × (g.P-Window.copied now.port.old ≡ now.offset)
+      × (g.P-Window.base now.port.old ≡ now.base);
+  loop-offset-measure = λ now. now.len - now.offset;
+}
+
+abbrev pub kernel-loader-load_all {𝓁} : (g : _) → kernel-loader-load_all-given {𝓁, _} g
+kernel-loader-load_all g = record {
+  loop-index = λ now.
+      (now.index ≤ now.total)
+      × (g.P-Images.total now.port.old ≡ now.total)
+      × (g.P-Images.count now.port.old ≡ now.index)
+      × (g.P-Images.synced now.port.old ≡ false)
+      × (g.P-Images.watch now.port.old ≡ g.P-Images.watch now.args.port.old)
+      × (g.P-Images.target now.port.old ≡ g.P-Images.target now.args.port.old)
+      × (g.P-Images.byte now.port.old ≡ installed 0x80400000 (slot now.index)
+           (g.P-Images.watch now.args.port.old) (g.P-Images.target now.args.port.old) (g.P-Images.byte now.args.port.old));
+  loop-index-measure = λ now. now.total - now.index;
+}
+
+abbrev pub kernel-task-impl-Scheduler-find_next {𝓁} : kernel-task-impl-Scheduler-find_next-given {𝓁, _}
+kernel-task-impl-Scheduler-find_next = record {
+  loop-checked = λ now.
+      InRange now.self.now × (now.checked ≤ now.self.now.total) × Skipped now.self.now now.checked;
+  loop-checked-measure = λ now. now.self.total - now.checked;
+}
+
+abbrev pub properties-scheduler-populate {𝓁} : properties-scheduler-populate-given {𝓁, _}
+properties-scheduler-populate = record {
+  loop-i = λ now. (now.i ≤ 16) × Initialized now.stacks now.i now.bank.old;
+  loop-i-measure = λ now. 16 - now.i;
+}

@@ -1,0 +1,129 @@
+from native.List use replicate, get_or, set
+from RattleGenerated.Prelude use pos, ◌-ℤ◌, ℤ
+pub from Rattle.rcore.types use kernel-trap-context-TrapContext as TrapContext
+from std.List use List
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌/◌, ◌%◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use cond
+
+abbrev pub zeros : ℕ → List ℕ
+zeros n = replicate n 0
+
+-- One row belongs to the task whose trap is being handled. The u64 increment
+-- wraps explicitly, just as in the release build of the reference kernel.
+abbrev pub at_id : List ℕ → ℕ → ℕ
+at_id row id = cond (ltb id 411) (get_or row id 0) 0
+
+abbrev pub inc : ℕ → ℕ
+inc n = cond (eqb n 0xffff_ffff_ffff_ffff) 0 (n + 1)
+
+abbrev pub recorded : List ℕ → ℕ → List ℕ
+recorded row id = cond (ltb id 411) (set row id (inc (at_id row id))) row
+
+abbrev pub after_counts : List ℕ → ℕ → ℕ → List ℕ
+after_counts row cause id = cond (eqb cause 8) (recorded row id) row
+
+-- RV64 ABI. Interrupts retain the top bit of scause.
+abbrev pub syscall_action : ℕ → ℕ → ℕ
+syscall_action id fd =
+    cond (eqb id 64) (cond (eqb fd 1) 0 6)
+   (cond (eqb id 93) 1
+   (cond (eqb id 124) 7
+   (cond (eqb id 169) 9
+   (cond (eqb id 410) 10 5))))
+
+abbrev pub trap_action : ℕ → ℕ → ℕ → ℕ
+trap_action cause id fd =
+    cond (eqb cause 8) (syscall_action id fd)
+   (cond (eqb cause 7) 2
+   (cond (eqb cause 15) 2
+   (cond (eqb cause 2) 3
+   (cond (eqb cause 0x8000_0000_0000_0005) 8 4))))
+
+abbrev pub exit_code : ℕ → ℤ
+exit_code raw =
+    let lo = raw % 0x1_0000_0000
+    in cond (ltb lo 0x8000_0000) (pos lo) (pos lo -ℤ pos 0x1_0000_0000)
+
+-- The input samples are supplied by the board during a single trap.
+-- The byte sample is for the address of a trace(0, address, _) request.
+abbrev pub Input : Type 0
+Input = ℕ × ℕ
+
+abbrev pub trace_value : ℕ → ℕ → List ℕ → Input → ℕ
+trace_value op arg row xs =
+    cond (eqb op 0) xs.1
+   (cond (eqb op 1) 0
+   (cond (eqb op 2) (at_id row arg) 0xffff_ffff_ffff_ffff))
+
+abbrev pub trap_frame : TrapContext → ℕ → ℕ → List ℕ → Input → TrapContext
+trap_frame cx cause action row xs = record cx {
+    sepc = cond (eqb cause 8) (cx.sepc + 4) cx.sepc;
+    a0 = cond (eqb action 0) cx.a2
+        (cond (eqb action 9) 0
+        (cond (eqb action 10) (trace_value cx.a0 cx.a1 (recorded row cx.a7) xs) cx.a0));
+}
+
+abbrev pub yield_frame : TrapContext → TrapContext
+yield_frame cx = record cx { a0 = 0; }
+
+-- Requests carry exact operands, including the signed exit code and the two
+-- words of TimeVal. An invalid trace request emits only the trace log.
+abbrev pub Event : Type 0
+Event = ℕ × ℕ × ℕ × ℕ × ℤ
+
+abbrev pub idle_event : Event
+idle_event = (0, 0, 0, 0, pos 0)
+abbrev pub trace_event : Event
+trace_event = (1, 0, 0, 0, pos 0)
+abbrev pub write_event : ℕ → ℕ → Event
+write_event addr len = (2, addr, len, 0, pos 0)
+abbrev pub exit_event : ℤ → Event
+exit_event code = (3, 0, 0, 0, code)
+abbrev pub yield_event : Event
+yield_event = (4, 0, 0, 0, pos 0)
+abbrev pub clock_event : ℕ → ℕ → ℕ → Event
+clock_event addr sec usec = (5, addr, sec, usec, pos 0)
+abbrev pub query_event : Event
+query_event = (6, 0, 0, 0, pos 0)
+abbrev pub load_event : ℕ → ℕ → Event
+load_event addr byte = (7, addr, byte, 0, pos 0)
+abbrev pub store_event : ℕ → ℕ → Event
+store_event addr byte = (8, addr, byte, 0, pos 0)
+
+abbrev pub trace_access : ℕ → ℕ → ℕ → Input → Event
+trace_access op arg value xs =
+    cond (eqb op 0) (load_event arg xs.1)
+   (cond (eqb op 1) (store_event arg (value % 256)) query_event)
+
+abbrev pub time_event : ℕ → Input → Event
+time_event addr xs =
+    let us = xs.0 / 10
+    in clock_event addr (us / 1_000_000) (us % 1_000_000)
+
+abbrev pub syscall_event : ℕ → ℕ → ℕ → ℕ → Input → Event
+syscall_event action a0 a1 a2 xs =
+    cond (eqb action 0) (write_event a1 a2)
+   (cond (eqb action 1) (exit_event (exit_code a0))
+   (cond (eqb action 6) trace_event
+   (cond (eqb action 7) yield_event
+   (cond (eqb action 9) (time_event a0 xs)
+   (cond (eqb action 10) (trace_access a0 a1 a2 xs) idle_event)))))
+
+-- RAM projection for the two mutating syscalls. A TimeVal consists of two
+-- consecutive 64-bit little-endian words. Compare by difference to avoid
+-- overflowing the machine address even at the highest byte of RAM.
+abbrev pub byte_of : ℕ → ℕ → ℕ
+byte_of value index = (value / 2 ^ (index * 8)) % 256
+
+abbrev pub time_byte : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+time_byte addr sec usec watch old =
+    let offset = watch - addr
+    in cond (leb addr watch)
+       (cond (ltb offset 8) (byte_of sec offset)
+       (cond (ltb offset 16) (byte_of usec (offset - 8)) old)) old
+
+abbrev pub write_effect : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+write_effect phase addr lo hi watch old =
+    cond (eqb phase 8) (cond (eqb addr watch) (lo % 256) old)
+   (cond (eqb phase 5) (time_byte addr lo hi watch old) old)

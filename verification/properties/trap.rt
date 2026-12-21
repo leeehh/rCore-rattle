@@ -1,0 +1,200 @@
+//! Trap and syscall composition with the physical-byte observer shared with
+//! the loader. These properties start with arbitrary registers and counters.
+use crate::kernel::trap::{self, TrapContext};
+use crate::platform::memory::Memory;
+use crate::platform::syscall::Syscalls;
+
+#[total]
+pub fn write(cx: &mut TrapContext) -> Syscalls
+    requires pc { cx.old.sepc + 4 < 2 ^ 64 }
+    requires stdout { cx.old.a7 ≡ 64 × cx.old.a0 ≡ 1 }
+    ensures resume { cx.new ≡ record cx.old { sepc = cx.old.sepc + 4; a0 = cx.old.a2; } }
+    ensures request { result.phase ≡ 2 × result.address ≡ cx.old.a1 × result.value ≡ cx.old.a2 }
+    ensures bytes {
+        (read : ℕ → ℕ) (i : ℕ) →
+            cond (eqb result.phase 2 && ltb i result.value) (Some (read (result.address + i))) None
+          ≡ cond (ltb i cx.old.a2) (Some (read (cx.old.a1 + i))) None
+    }
+{
+    let mut port = Syscalls::new();
+    let action = trap::handle(&mut port, cx, 8);
+    prove! { action ≡ 0 };
+    port
+}
+
+// Includes interrupts whose low cause code equals a supported exception.
+// In particular a load fault (5) is not a timer interrupt (2^63 + 5).
+#[total]
+pub fn exception(port: &mut Syscalls, cx: &mut TrapContext, cause: u64) -> u8
+    requires hardware { cause ≢ 8 }
+    ensures frame { cx.new ≡ cx.old }
+    ensures counts { port.new.counts ≡ port.old.counts }
+    ensures store { (cause ≡ 7 ⊎ cause ≡ 15) → result ≡ 2 }
+    ensures illegal { cause ≡ 2 → result ≡ 3 }
+    ensures timer { cause ≡ 0x8000_0000_0000_0005 → result ≡ 8 }
+    ensures fatal { cause ≢ 7 → cause ≢ 15 → cause ≢ 2 → cause ≢ 0x8000_0000_0000_0005 → result ≡ 4 }
+{
+    port.begin(0, 0);
+    let action = trap::handle(port, cx, cause);
+    let phase = port.phase;
+    prove! { phase ≡ 0 };
+    action
+}
+
+// A yield saves the advanced PC but the original a0. Only the continuation
+// after __switch may overwrite a0. No other frame word is changed.
+#[total]
+pub fn yield_continuation(port: &mut Syscalls, cx: &mut TrapContext)
+    requires pc { cx.old.sepc + 4 < 2 ^ 64 }
+    requires abi { cx.old.a7 ≡ 124 }
+    ensures resumed { cx.new ≡ record cx.old { sepc = cx.old.sepc + 4; a0 = 0; } }
+    ensures count { port.new.counts ≡ specs.syscall.recorded port.old.counts 124 }
+{
+    let original = cx.a0;
+    let pc = cx.sepc;
+    port.begin(0, 0);
+    let action = trap::handle(port, cx, 8);
+    let a0 = cx.a0;
+    let next = cx.sepc;
+    prove! { action ≡ 7 × a0 ≡ original × next ≡ pc + 4 };
+    trap::resume_yield(cx);
+}
+
+// Observer 'id' ranges over all other cells, including out-of-range queries.
+#[total]
+pub fn count_query(port: &mut Syscalls, cx: &mut TrapContext, id: u64)
+    requires pc { cx.old.sepc + 4 < 2 ^ 64 }
+    requires abi { cx.old.a7 ≡ 410 × cx.old.a0 ≡ 2 }
+    ensures self_included {
+        cx.old.a1 ≡ 410 → cx.new.a0 ≡ specs.syscall.inc (specs.syscall.at_id port.old.counts 410)
+    }
+    ensures other {
+        cx.old.a1 ≢ 410 → cx.new.a0 ≡ specs.syscall.at_id port.old.counts cx.old.a1
+    }
+    ensures outside { 411 ≤ cx.old.a1 → cx.new.a0 ≡ 0 }
+    ensures untouched {
+        id ≢ 410 → specs.syscall.at_id port.new.counts id ≡ specs.syscall.at_id port.old.counts id
+    }
+{
+    port.begin(0, 0);
+    let action = trap::handle(port, cx, 8);
+    let phase = port.phase;
+    prove! { action ≡ 10 × phase ≡ 6 };
+}
+
+// Two distinct mutable rows express exclusive ownership by two tasks.
+#[total]
+pub fn two_tasks(first: &mut Syscalls, second: &mut Syscalls, cx: &mut TrapContext)
+    requires pc { cx.old.sepc + 8 < 2 ^ 64 }
+    requires abi { cx.old.a7 ≡ 410 × cx.old.a0 ≡ 2 × cx.old.a1 ≡ 410 }
+    ensures first_row {
+        specs.syscall.at_id first.new.counts 410 ≡ specs.syscall.inc (specs.syscall.at_id first.old.counts 410)
+    }
+    ensures second_row {
+        cx.new.a0 ≡ specs.syscall.inc (specs.syscall.at_id second.old.counts 410)
+    }
+{
+    first.begin(0, 0);
+    trap::handle(first, cx, 8);
+    cx.a0 = 2;
+    second.begin(0, 0);
+    trap::handle(second, cx, 8);
+}
+
+#[total]
+pub fn trace_store(port: &mut Syscalls, memory: &mut Memory, cx: &mut TrapContext)
+    requires pc { cx.old.sepc + 4 < 2 ^ 64 }
+    requires abi { cx.old.a7 ≡ 410 × cx.old.a0 ≡ 1 }
+    ensures address { memory.new.address ≡ memory.old.address }
+    ensures byte {
+        memory.new.value ≡ cond (eqb memory.old.address cx.old.a1) (cx.old.a2 % 256) memory.old.value
+    }
+    ensures reply { cx.new.a0 ≡ 0 }
+{
+    port.begin_at(0, memory, cx.a1, 0);
+    let action = trap::handle(port, cx, 8);
+    let phase = port.phase;
+    prove! { action ≡ 10 × phase ≡ 8 };
+    port.commit(memory);
+}
+
+// The user issues trace(1, x, data) and then trace(0, x, 0) without an
+// intervening store to x. The second sample cannot override the first write.
+#[total]
+pub fn trace_read_back(port: &mut Syscalls, memory: &mut Memory, cx: &mut TrapContext, other: u8)
+    requires pc { cx.old.sepc + 8 < 2 ^ 64 }
+    requires abi { cx.old.a7 ≡ 410 × cx.old.a0 ≡ 1 × cx.old.a1 ≡ memory.old.address }
+    ensures stored { memory.new.value ≡ cx.old.a2 % 256 }
+    ensures read { cx.new.a0 ≡ memory.new.value × cx.new.sepc ≡ cx.old.sepc + 8 }
+{
+    port.begin_at(0, memory, cx.a1, 0);
+    trap::handle(port, cx, 8);
+    port.commit(memory);
+    cx.a2 = 0;
+    port.begin_at(0, memory, cx.a1, other);
+    trap::handle(port, cx, 8);
+    port.commit(memory);
+}
+
+#[total]
+pub fn get_time(port: &mut Syscalls, memory: &mut Memory, cx: &mut TrapContext, ticks: u64)
+    requires pc { cx.old.sepc + 4 < 2 ^ 64 }
+    requires abi { cx.old.a7 ≡ 169 }
+    ensures resume { cx.new ≡ record cx.old { sepc = cx.old.sepc + 4; a0 = 0; } }
+    ensures fraction { port.new.extra < 1_000_000 }
+    ensures location { port.new.address ≡ cx.old.a0 }
+    ensures words { port.new.value * 1_000_000 + port.new.extra ≡ ticks / 10 }
+    ensures write {
+        memory.new.value ≡ specs.syscall.time_byte cx.old.a0 ((ticks / 10) / 1_000_000)
+            ((ticks / 10) % 1_000_000) memory.old.address memory.old.value
+    }
+    ensures outside {
+        (memory.old.address < cx.old.a0 ⊎ cx.old.a0 + 16 ≤ memory.old.address) →
+            memory.new.value ≡ memory.old.value
+    }
+{
+    port.begin_at(ticks, memory, cx.a1, 0);
+    let action = trap::handle(port, cx, 8);
+    let phase = port.phase;
+    prove! { action ≡ 9 × phase ≡ 5 };
+    port.commit(memory);
+}
+
+// A bad descriptor records just the log, an unknown call has no I/O and
+// exit reports the signed low 32 bits. None dereferences a user pointer.
+#[total]
+pub fn nonreturning(port: &mut Syscalls, memory: &mut Memory, cx: &mut TrapContext) -> u8
+    requires pc { cx.old.sepc + 4 < 2 ^ 64 }
+    requires other {
+        (cx.old.a7 ≡ 64 → cx.old.a0 ≢ 1) × cx.old.a7 ≢ 124 × cx.old.a7 ≢ 169 × cx.old.a7 ≢ 410
+    }
+    ensures retire {
+        cx.old.a7 ≡ 93 → result ≡ 1 × port.new.phase ≡ 3 × port.new.code ≡ specs.syscall.exit_code cx.old.a0
+    }
+    ensures bad_fd { cx.old.a7 ≡ 64 → result ≡ 6 × port.new.phase ≡ 1 }
+    ensures unknown { cx.old.a7 ≢ 64 → cx.old.a7 ≢ 93 → result ≡ 5 × port.new.phase ≡ 0 }
+    ensures untouched { memory.new ≡ memory.old }
+    ensures frame { cx.new ≡ record cx.old { sepc = cx.old.sepc + 4; } }
+{
+    port.begin(0, 0);
+    let action = trap::handle(port, cx, 8);
+    port.commit(memory);
+    action
+}
+
+// Invalid trace requests do not dereference their argument and return -1.
+#[total]
+pub fn invalid_trace(port: &mut Syscalls, memory: &mut Memory, cx: &mut TrapContext)
+    requires pc { cx.old.sepc + 4 < 2 ^ 64 }
+    requires abi { cx.old.a7 ≡ 410 × 2 < cx.old.a0 }
+    ensures log_only { port.new.phase ≡ 6 }
+    ensures untouched { memory.new ≡ memory.old }
+    ensures resume {
+        cx.new ≡ record cx.old { sepc = cx.old.sepc + 4; a0 = 0xffff_ffff_ffff_ffff; }
+    }
+{
+    port.begin(0, 0);
+    let action = trap::handle(port, cx, 8);
+    prove! { action ≡ 10 };
+    port.commit(memory);
+}

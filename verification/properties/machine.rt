@@ -1,0 +1,17 @@
+//! Independent of boot: quantify over a live hart and all incoming frame words.
+use crate::kernel::trap::TrapContext;
+use crate::platform::{cpu::Cpu, trap};
+
+#[total]
+pub fn roundtrip(cpu: &mut Cpu, frame: &mut TrapContext, cause: u64, tval: u64)
+    requires user { cpu.old.supervisor ≡ false }
+    requires direct { bit_and cpu.old.stvec 3 ≡ 0 }
+    requires space { 272 ≤ cpu.old.sscratch }
+    ensures restored { cpu.new ≡ specs.machine.returned cpu.old cause tval }
+    ensures saved { specs.machine.Saved (specs.machine.entered cpu.old cause tval) frame.old frame.new }
+{
+    trap::enter(cpu, cause, tval);
+    trap::save(cpu, frame);
+    prove! { cpu.old.a0 ≡ cpu.old.sp };
+    trap::restore(cpu, frame);
+}

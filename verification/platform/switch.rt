@@ -1,0 +1,98 @@
+//! The RV64 kernel continuation at a call to __switch.
+//! Its 14 words are distinct from the 34-word user trap frame.
+pub use crate::kernel::context::TaskContext as Context;
+use crate::kernel::context;
+use super::trap;
+use super::cpu::Cpu;
+
+// Live is the ABI projection (ra, sp, s0..s11) of the current kernel execution.
+// All stores in switch.S precede all loads, including when the two slots alias.
+#[total]
+pub fn handoff(bank: &mut [Context; 16], live: &mut Context, prev: u64, next: u64)
+    requires bounds { prev < 16 × next < 16 }
+    ensures switch { specs.machine.Handoff prev next bank.old live.old bank.new live.new }
+{
+    bank[prev as usize] = Context { ra: live.ra, sp: live.sp, s: live.s };
+    let fetched = &bank[next as usize];
+    live.ra = fetched.ra;
+    live.sp = fetched.sp;
+    live.s = fetched.s;
+}
+
+#[total]
+pub fn capture(cpu: &Cpu) -> Context
+    ensures saved { specs.machine.Live cpu.now result }
+{
+    Context {
+        ra: cpu.ra, sp: cpu.sp,
+        s: [
+            cpu.s0, cpu.s1,
+            cpu.x18_x31[0], cpu.x18_x31[1], cpu.x18_x31[2], cpu.x18_x31[3],
+            cpu.x18_x31[4], cpu.x18_x31[5], cpu.x18_x31[6], cpu.x18_x31[7],
+            cpu.x18_x31[8], cpu.x18_x31[9],
+        ],
+    }
+}
+
+// The first task's continuation is __restore. Later continuations resume
+// kernel code, which may have a pending write-back into its own trap frame.
+#[total]
+pub fn resume(cpu: &mut Cpu, ctx: &Context)
+    requires kernel { cpu.old.supervisor ≡ true }
+    ensures resumed { specs.machine.Resumed cpu.old ctx.now cpu.new }
+{
+    cpu.ra = ctx.ra;
+    cpu.s0 = ctx.s[0];
+    cpu.s1 = ctx.s[1];
+    cpu.x18_x31 = [
+        ctx.s[2], ctx.s[3], ctx.s[4], ctx.s[5], ctx.s[6],
+        ctx.s[7], ctx.s[8], ctx.s[9], ctx.s[10], ctx.s[11],
+        cpu.x18_x31[10], cpu.x18_x31[11], cpu.x18_x31[12], cpu.x18_x31[13],
+    ];
+    cpu.sp = ctx.sp;
+    cpu.pc = cpu.ra & !1;
+}
+
+// Expose the two continuations as witnesses for the machine transition.
+#[total]
+pub fn run(cpu: &mut Cpu, bank: &mut [Context; 16], prev: u64, next: u64)
+    -> (Context, Context)
+    requires bounds { prev < 16 × next < 16 }
+    requires kernel { cpu.old.supervisor ≡ true }
+    ensures saved { specs.machine.Live cpu.old result.0 }
+    ensures switched { specs.machine.Handoff prev next bank.old result.0 bank.new result.1 }
+    ensures loaded { specs.machine.Resumed cpu.old result.1 cpu.new }
+{
+    let old = capture(cpu);
+    let mut live = Context { ra: old.ra, sp: old.sp, s: old.s };
+    handoff(bank, &mut live, prev, next);
+    resume(cpu, &live);
+    (old, live)
+}
+
+// The outgoing boot continuation is discarded. Only the initial CSR
+// configuration matters here. The unmodelled thread pointer begins at zero.
+#[total]
+pub fn start(id: u64, users: u64, stacks: u64, status: u64, restore: u64, stvec: u64) -> Cpu
+    requires index { id < 16 }
+    requires layout { users + 65536 ≤ stacks × stacks + 131072 ≤ 0x80400000 }
+    requires targets { bit_and restore 1 ≡ 0 × bit_and stvec 3 ≡ 0 }
+    ensures user { result.supervisor ≡ false × result.stvec ≡ stvec }
+    ensures pc { result.pc ≡ specs.slot id × result.sepc ≡ result.pc }
+    ensures stacks { result.sp ≡ users + (id + 1) * 4096 × result.sscratch ≡ stacks + (id + 1) * 8192 }
+    ensures args { result.a0 ≡ 0 × result.a1 ≡ 0 × result.a2 ≡ 0 × result.a7 ≡ 0 }
+    ensures packed { result.sstatus ≡ specs.machine.on_return (bit_and status 0xffff_ffff_ffff_feff) }
+{
+    let (frame, ctx) = context::initial(id, users, stacks, status, restore);
+    prove! { specs.machine.Owns stacks id ctx };
+    let mut cpu = Cpu {
+        supervisor: true, pc: 0, sstatus: status, stvec,
+        sepc: 0, scause: 0, stval: 0, sscratch: 0,
+        ra: 0, sp: 0, gp: 0, tp: 0, t0: 0, t1: 0, t2: 0, s0: 0, s1: 0,
+        a0: 0, a1: 0, a2: 0, a3_a6: [0; 4], a7: 0, x18_x31: [0; 14],
+    };
+    resume(&mut cpu, &ctx);
+    prove! { cpu.pc ≡ restore × cpu.sp ≡ ctx.sp };
+    trap::restore(&mut cpu, &frame);
+    cpu
+}

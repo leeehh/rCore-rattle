@@ -1,0 +1,17 @@
+use crate::{kernel, platform::loader::Images};
+
+// The visible prefix of any slot can have its own length and source byte.
+#[total]
+pub fn resident(total: u64, id: u64, offset: u64, len: u64, source: u8, old: u8)
+    requires { id < total × total ≤ 16 × offset < 0x20000 × len ≤ 0x20000 }
+{
+    let base = kernel::loader::entry(id);
+    let mut images = Images {
+        total, count: 0, address: base + offset, value: old,
+        len, source, synced: false,
+    };
+    kernel::loader::load_all(&mut images, total);
+    prove! { offset < len → images.value ≡ source };
+    prove! { len ≤ offset → images.value ≡ 0 };
+    prove! { images.synced ≡ true × images.count ≡ total };
+}

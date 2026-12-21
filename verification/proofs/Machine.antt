@@ -1,0 +1,100 @@
+from native.Bits use bit_and-two-pow, bit_and-bit_or_distrib_right, bit_and_assoc, bit_and-zero, zero-bit_or
+from native.Bool use eqb
+from std.Bool use cond
+from Rattle.rcore.specs.Machine use on_trap, on_return, frame, Context, Bank, Owns, BankOk, Handoff
+from Rattle.rcore.specs.Machine use Cpu, Live, Resumed, InKernel, Restored, TrapContext, UserOwner, pushed, entered, Parked, idle, through
+from RattleSep.Adequate.Seats {0} use get-set_same, get-set_other
+from Prim.Native.Nat use ℕ, bit_and, ◌≤◌, ◌+◌, ◌<◌, ◌*◌
+from native.List use length, length-set, get_elem?, set
+from std.Path use ◌≡◌, refl, ◌∙◌
+from std.Option use some
+from std.Logic use ◌≢◌
+
+-- Inversion of addi sp,sp,-272 by the epilogue.
+pub back : (k : ℕ) → 272 ≤ k → frame k + 272 ≡ k
+back k valid = omega
+
+pub unique_owner : {base i j : ℕ} {ctx : Context} →
+    Owns base i ctx → Owns base j ctx → i ≡ j
+unique_owner one two = omega
+
+-- Writing a continuation only changes its owner's 14 words.
+pub preserved : {prev next : ℕ} {before after : Bank} {live loaded : Context} →
+    Handoff prev next before live after loaded →
+    (j : ℕ) → j ≢ prev → get_elem? after j ≡ get_elem? before j
+preserved {prev} {next} {before} {after} {live} effect j separate =
+    grind (get-set_other before prev j live separate)
+
+-- In-place switching must reload the newly saved continuation.
+pub self_switch : {i : ℕ} {before after : Bank} {live loaded : Context} →
+    i < length before → Handoff i i before live after loaded → loaded ≡ live
+self_switch {i} {before} {after} {live} bound effect =
+    grind (get-set_same before i live bound)
+
+pub handoff_owner : {base prev next : ℕ} {before after : Bank} {live loaded : Context} →
+    BankOk base before → Owns base prev live → prev < 16 → next < 16 →
+    Handoff prev next before live after loaded →
+    BankOk base after × Owns base next loaded
+handoff_owner {base} {prev} {next} {before} {after} {live} {loaded}
+              bank local active selected effect =
+    let all : (i : ℕ) (c : Context) → get_elem? after i ≡ some c → Owns base i c
+        = λ i c at. grind (bank.1 i c, get-set_same before prev live,
+                              get-set_other before prev i live)
+    in ((grind (length-set before prev live), all), all next loaded effect.1)
+
+-- Only the saved SIE decides SPIE on entry.
+pub previous_enable : (s : ℕ) →
+    bit_and (on_trap s) 32 ≡ cond (eqb (bit_and s 2) 0) 0 32
+previous_enable s =
+    simp (bit_and-bit_or_distrib_right, bit_and_assoc, bit_and-zero, zero-bit_or) grind_qf
+
+pub next_enable : (s : ℕ) →
+    bit_and (on_return s) 2 ≡ cond (eqb (bit_and s 32) 0) 0 2
+next_enable s =
+    simp (bit_and-bit_or_distrib_right, bit_and_assoc, bit_and-zero, zero-bit_or) grind_qf
+
+-- SRET restores the old supervisor interrupt-enable bit even when other
+-- status bits are implementation-defined in this model.
+pub interrupt_enable : (s : ℕ) →
+    bit_and (on_return (on_trap s)) 2 ≡ bit_and s 2
+interrupt_enable s = grind (previous_enable s, next_enable (on_trap s), bit_and-two-pow 1 s)
+
+-- The hardware prologue lands at the top frame of exactly the owner of
+-- sscratch, without placing any condition on the incoming user sp.
+pub frame_enter : {base i cause tval : ℕ} {c : Cpu} →
+    UserOwner base i c → InKernel base i (pushed (entered c cause tval))
+frame_enter user = (refl, omega, omega)
+
+-- A suspended sp may be below the frame. __restore runs only once the
+-- handler has unwound to its 272-byte frame, or by initial dispatch.
+pub frame_return : {base i : ℕ} {c d : Cpu} {f : TrapContext} →
+    c.sp + 272 ≡ base + (i + 1) * 8192 → Restored c f d → UserOwner base i d
+frame_return top restored = grind
+
+-- Compose capture, the bank update, and resume at the assembly boundary.
+pub cpu_handoff : {base prev next : ℕ} {before after : Bank} {live loaded : Context} {c d : Cpu} →
+    BankOk base before → InKernel base prev c → prev < 16 → next < 16 →
+    Live c live → Handoff prev next before live after loaded → Resumed c loaded d →
+    BankOk base after × InKernel base next d
+cpu_handoff {base} {prev} {next} {before} {after} {live} {loaded} {c} {d}
+            bank kernel active selected saved effect resume =
+    let own : Owns base prev live = grind
+    in let (valid, belongs) = handoff_owner {base = base}
+                                bank own active selected effect
+    in (valid, grind)
+
+pub parked : {i : ℕ} {first last : Bank} →
+    Parked i first last → get_elem? last i ≡ get_elem? first i
+parked (idle i bank) = refl
+parked (through {i} separate step rest) =
+    parked rest ∙ preserved step i separate
+
+-- A previously suspended continuation is recovered word-for-word, even
+-- after many intervening switches. Self-switch is covered separately.
+pub resume_after : {i j k : ℕ} {before saved later after : Bank} {live a b loaded : Context} →
+    i < length before → Handoff i j before live saved a →
+    Parked i saved later → i ≢ k → Handoff k i later b after loaded → loaded ≡ live
+resume_after {i} {j} {k} {before} {saved} {later} {after} {live} {a} {b} {loaded}
+             bound outgoing waiting separate incoming =
+    grind (get-set_same before i live bound, parked waiting,
+           preserved incoming i separate)

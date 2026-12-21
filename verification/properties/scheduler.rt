@@ -1,0 +1,74 @@
+//! Round-robin decisions, bank initialization and handoff.
+use crate::kernel::context;
+use crate::kernel::task::Scheduler;
+use crate::platform::switch::{Context, handoff};
+
+#[total]
+pub fn only_task() {
+    let mut tasks = Scheduler::new(1);
+    let same = tasks.schedule(false);
+    prove! { same ≡ 0 };
+    let done = tasks.schedule(true);
+    prove! { done ≡ 16 × specs.scheduler.Exhausted tasks };
+}
+
+// Task 0 exits, the two others alternate. The scan must wrap across
+// slot 0 and ignore the unused high slots even though their bits are clear.
+#[total]
+pub fn wrap() {
+    let mut tasks = Scheduler::new(3);
+    let first = tasks.schedule(true);
+    prove! { first ≡ 1 };
+    let second = tasks.schedule(false);
+    prove! { second ≡ 2 };
+    let again = tasks.schedule(false);
+    prove! { again ≡ 1 × specs.scheduler.Retired tasks 0 ≡ true };
+}
+
+// General one-step refinement. The assembly model must consume the new id,
+// save to the old id, and do nothing in the completion branch.
+#[total]
+pub fn reschedule(
+    tasks: &mut Scheduler,
+    bank: &mut [Context; 16],
+    live: &mut Context,
+    retire: bool,
+) -> u64
+    requires active { specs.scheduler.SchedLive tasks.old }
+    ensures effect { specs.scheduler.HandoffStep tasks.old retire tasks.new bank.old live.old bank.new live.new }
+    ensures selected { result ≡ tasks.new.current }
+{
+    let prev = tasks.current;
+    let next = tasks.schedule(retire);
+    if next < 16 {
+        handoff(bank, live, prev, next);
+    }
+    next
+}
+
+// Model platform::task::start before the first call of __switch. Each bank
+// slot is written before any load and initialization uses the deployed layout.
+#[total]
+pub fn populate(
+    tasks: &Scheduler,
+    bank: &mut [Context; 16],
+    users: u64,
+    stacks: u64,
+    status: u64,
+    restore: u64,
+) -> Context
+    requires initial { specs.scheduler.SchedInitial tasks.now }
+    requires layout { users + 65536 ≤ stacks × stacks + 131072 ≤ 0x80400000 }
+    ensures ready { specs.machine.BankOk stacks bank.new }
+    ensures first { specs.scheduler.FirstSaved bank.new result }
+    ensures stable { specs.scheduler.Stable stacks tasks.now bank.new result }
+{
+    let mut i: u64 = 0;
+    while i < 16 {
+        let (_, saved) = context::initial(i, users, stacks, status, restore);
+        bank[i as usize] = saved;
+        i += 1;
+    }
+    let first = &bank[tasks.current as usize];
+    Context { ra: first.ra, sp: first.sp, s: first.s }
+}

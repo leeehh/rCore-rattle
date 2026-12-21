@@ -1,0 +1,100 @@
+//! Project the destination and immutable source onto one arbitrary address.
+
+use crate::kernel::loader;
+
+#[derive(Drop)]
+pub struct Window {
+    pub address: u64,
+    pub value: u8,
+    pub source: u8,
+    pub len: u64,
+    pub cleared: u64,
+    pub copied: u64,
+    pub base: u64,
+}
+
+impl Window {
+    #[total]
+    pub fn new(base: u64, len: u64, address: u64, old: u8, source: u8) -> Window
+        ensures observer { result.address ≡ address × result.value ≡ old }
+        ensures image { result.source ≡ source × result.len ≡ len }
+        ensures fresh { result.cleared ≡ 0 × result.copied ≡ 0 × result.base ≡ base }
+    {
+        Window {
+            address, value: old, source, len,
+            cleared: 0, copied: 0, base,
+        }
+    }
+}
+
+impl crate::hal::loader::Window for Window {
+    ghost watch = { λ w. w.address };
+    ghost byte = { λ w. w.value };
+    ghost source = { λ w. w.source };
+    ghost size = { λ w. w.len };
+    ghost cleared = { λ w. w.cleared };
+    ghost copied = { λ w. w.copied };
+    ghost base = { λ w. w.base };
+
+    #[total]
+    fn clear_byte(&mut self, offset: u64) {
+        if self.address == self.base + offset {
+            self.value = 0;
+        }
+        self.cleared = offset + 1;
+    }
+
+    #[total]
+    fn read_byte(&self, offset: u64) -> u8 {
+        if self.address >= self.base && self.address - self.base == offset {
+            self.source
+        } else {
+            // Reads at other offsets do not affect the watched byte.
+            0
+        }
+    }
+
+    #[total]
+    fn write_byte(&mut self, offset: u64, value: u8) {
+        if self.address == self.base + offset {
+            self.value = value;
+        }
+        self.copied = offset + 1;
+    }
+}
+
+/// A point projection of the image table. Only the image containing the
+/// observation contributes a byte; its length and byte are arbitrary.
+#[derive(Drop)]
+pub struct Images {
+    pub total: u64,
+    pub count: u64,
+    pub address: u64,
+    pub value: u8,
+    pub len: u64,
+    pub source: u8,
+    pub synced: bool,
+    ghost fits: { len ≤ 0x20000 },
+}
+
+impl crate::hal::loader::Images for Images {
+    ghost total = { λ t. t.total };
+    ghost count = { λ t. t.count };
+    ghost watch = { λ t. t.address };
+    ghost byte = { λ t. t.value };
+    ghost target = { λ t. cond (ltb ((t.address - 0x80400000) % 0x20000) t.len) t.source 0 };
+    ghost synced = { λ t. t.synced };
+
+    #[total]
+    fn install(&mut self, id: u64, base: u64) {
+        let mut image = Window::new(base, self.len, self.address, self.value, self.source);
+        loader::load(&mut image, base, self.len);
+        self.value = image.value;
+        self.count = id + 1;
+    }
+
+    #[total]
+    fn fence_i(&mut self) {
+        self.synced = true;
+    }
+}

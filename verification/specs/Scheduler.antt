@@ -1,0 +1,95 @@
+from native.List use length, get_elem?
+from std.Option use some
+from Rattle.rcore.specs.Machine use Bank, Context, Handoff, Owns, BankOk
+pub from Rattle.rcore.types use kernel-task-Scheduler as State
+from native.Bits use test_bit
+from std.Bool use Bool, true, false, cond
+from native.Bool use ltb
+from Prim.Native.Nat use ℕ, bit_or, ◌^◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+
+-- Slots outside [0, total) are never candidates, regardless of their bits.
+abbrev pub Retired : State → ℕ → Bool
+Retired s i = test_bit s.retired i
+
+abbrev pub InRange : State → Type 0
+InRange s = (0 < s.total) × (s.total ≤ 16) × (s.current < s.total)
+
+abbrev pub SchedLive : State → Type 0
+SchedLive s = InRange s × (Retired s s.current ≡ false)
+
+abbrev pub SchedInitial : State → Type 0
+SchedInitial s = SchedLive s × (s.current ≡ 0) × (s.retired ≡ 0)
+
+-- Distance 1 is the next slot, and distance total is the old slot itself.
+abbrev pub distance : State → ℕ → ℕ
+distance s i = cond (ltb s.current i) (i - s.current) (i + s.total - s.current)
+
+abbrev pub Skipped : State → ℕ → Type 0
+Skipped s k = (i : ℕ) → i < s.total → distance s i ≤ k → Retired s i ≡ true
+
+abbrev pub Exhausted : State → Type 0
+Exhausted s = (i : ℕ) → i < s.total → Retired s i ≡ true
+
+abbrev pub First : State → ℕ → Type 0
+First s result =
+    ((result < s.total → Retired s result ≡ false × Skipped s (distance s result - 1))
+    × (result ≡ 16 → Exhausted s)
+    × (s.total ≤ result → result ≡ 16))
+
+abbrev pub marking : State → Bool → State
+marking s retire = record s {
+    retired = cond retire (bit_or s.retired (2 ^ s.current)) s.retired;
+}
+
+abbrev pub SchedStep : State → Bool → State → Type 0
+SchedStep a retire b =
+    SchedLive a × (b.total ≡ a.total)
+    × (b.retired ≡ (marking a retire).retired)
+    × First (marking a retire) b.current
+
+-- Stable boundary after the handoff or after exhausting the runnable set.
+abbrev pub SchedValid : State → Type 0
+SchedValid s = (0 < s.total) × (s.total ≤ 16)
+             × (s.current < 16 → SchedLive s)
+             × (s.total ≤ s.current → s.current ≡ 16 × Exhausted s)
+
+-- A finite path counts scheduling decisions. Syscalls which return directly
+-- are stuttering steps on this projection of the kernel.
+pub data SchedSteps : State → State → Type 0 where
+  stay : (s : State) → SchedSteps s s
+  advance : {a b c : State} {r : Bool} → SchedStep a r b → SchedSteps b c → SchedSteps a c
+
+-- The scheduler commits the new current id before __switch. Its source
+-- pointer still refers to the old continuation until the loads finish.
+abbrev pub HandoffStep : State → Bool → State → Bank → Context → Bank → Context → Type 0
+HandoffStep a retire b before live after loaded =
+    SchedStep a retire b
+  × (b.current < 16 → Handoff a.current b.current before live after loaded)
+  × (b.current ≡ 16 → after ≡ before × loaded ≡ live)
+
+-- Boundaries immediately after a context switch. If scheduling finished,
+-- there is no claim of user execution on the kernel's completion path.
+abbrev pub Stable : ℕ → State → Bank → Context → Type 0
+Stable base s bank ctx =
+    SchedValid s × BankOk base bank × (s.current < 16 → Owns base s.current ctx)
+
+-- Between scheduling decisions the user may run and the kernel may enter a
+-- new handler. The stack discipline requires this execution to stay in the
+-- same kernel-stack allocation. The continuation itself is allowed to change.
+abbrev pub SameStack : ℕ → Context → Context → Type 0
+SameStack base old live = (i : ℕ) → Owns base i old → Owns base i live
+
+pub data Switches (base : ℕ) : State → Bank → Context → State → Bank → Context → Type 0 where
+  idle : (s : State) (bank : Bank) (ctx : Context) → Switches base s bank ctx s bank ctx
+  switched : {a b c : State} {x y z : Bank} {old live loaded final : Context} {r : Bool} →
+      SameStack base old live → HandoffStep a r b x live y loaded →
+      Switches base b y loaded c z final → Switches base a x old c z final
+
+-- Only the written prefix has an owner before boot finishes.
+abbrev pub Initialized : ℕ → ℕ → Bank → Type 0
+Initialized base count bank = (length bank ≡ 16)
+    × ((i : ℕ) (c : Context) → i < count → get_elem? bank i ≡ some c → Owns base i c)
+
+abbrev pub FirstSaved : Bank → Context → Type 0
+FirstSaved bank loaded = get_elem? bank 0 ≡ some loaded

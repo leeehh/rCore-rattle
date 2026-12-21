@@ -1,0 +1,128 @@
+pub from Rattle.rcore.types use kernel-context-TaskContext as Context
+from native.List use length
+from Prim.Native.Nat use ℕ, bit_and, bit_or, ◌+◌, ◌*◌, ◌-◌, ◌≤◌, ◌<◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use cond, true, false, ◌&&◌, Bool
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌
+from std.List use List, ◌∷◌, []
+from std.Option use some
+pub from native.List use get_elem?, set
+pub from Rattle.rcore.types use platform-cpu-Cpu as Cpu, kernel-trap-context-TrapContext as TrapContext
+
+abbrev pub frame : ℕ → ℕ
+frame top = top - 272
+
+-- The other CSR fields are copied verbatim. SIE is bit 1, SPIE 5, SPP 8.
+abbrev pub on_trap : ℕ → ℕ
+on_trap s = bit_or (bit_and s 0xffff_ffff_ffff_fedd) (cond (eqb (bit_and s 2) 0) 0 32)
+abbrev pub on_return : ℕ → ℕ
+on_return s = bit_or (bit_and s 0xffff_ffff_ffff_fedd) (cond (eqb (bit_and s 32) 0) 32 34)
+
+abbrev pub entered : Cpu → ℕ → ℕ → Cpu
+entered c cause tval = record c {
+    supervisor = true; sstatus = on_trap c.sstatus;
+    pc = c.stvec; sepc = c.pc; scause = cause; stval = tval;
+}
+
+abbrev pub pushed : Cpu → Cpu
+pushed c = record c { sscratch = c.sp; sp = frame c.sscratch; a0 = frame c.sscratch;
+                      t0 = c.sstatus; t1 = c.sepc; t2 = c.sp; }
+
+abbrev pub Saved : Cpu → TrapContext → TrapContext → Type 0
+Saved c old f =
+    (get_elem? f.x0_x1 0 ≡ get_elem? old.x0_x1 0)
+  × (get_elem? f.x3_x9 1 ≡ get_elem? old.x3_x9 1)
+  × (get_elem? f.x0_x1 1 ≡ some c.ra)
+  × (get_elem? f.x3_x9 0 ≡ some c.gp)
+  × (get_elem? f.x3_x9 2 ≡ some c.t0)
+  × (get_elem? f.x3_x9 3 ≡ some c.t1)
+  × (get_elem? f.x3_x9 4 ≡ some c.t2)
+  × (get_elem? f.x3_x9 5 ≡ some c.s0)
+  × (get_elem? f.x3_x9 6 ≡ some c.s1)
+  × (f.sp ≡ c.sp) × (f.sstatus ≡ c.sstatus) × (f.sepc ≡ c.sepc)
+  × (f.a0 ≡ c.a0) × (f.a1 ≡ c.a1) × (f.a2 ≡ c.a2)
+  × (f.a3_a6 ≡ c.a3_a6) × (f.a7 ≡ c.a7) × (f.x18_x31 ≡ c.x18_x31)
+
+abbrev pub Restored : Cpu → TrapContext → Cpu → Type 0
+Restored prev f c =
+    (c.supervisor ≡ false) × (c.tp ≡ prev.tp) × (c.sscratch ≡ prev.sp + 272)
+  × (c.stvec ≡ prev.stvec) × (c.scause ≡ prev.scause) × (c.stval ≡ prev.stval)
+  × (c.pc ≡ f.sepc) × (c.sepc ≡ f.sepc) × (c.sstatus ≡ on_return f.sstatus)
+  × (get_elem? f.x0_x1 1 ≡ some c.ra)
+  × (get_elem? f.x3_x9 0 ≡ some c.gp)
+  × (get_elem? f.x3_x9 2 ≡ some c.t0)
+  × (get_elem? f.x3_x9 3 ≡ some c.t1)
+  × (get_elem? f.x3_x9 4 ≡ some c.t2)
+  × (get_elem? f.x3_x9 5 ≡ some c.s0)
+  × (get_elem? f.x3_x9 6 ≡ some c.s1)
+  × (f.sp ≡ c.sp) × (f.a0 ≡ c.a0) × (f.a1 ≡ c.a1) × (f.a2 ≡ c.a2)
+  × (f.a3_a6 ≡ c.a3_a6) × (f.a7 ≡ c.a7) × (f.x18_x31 ≡ c.x18_x31)
+
+abbrev pub returned : Cpu → ℕ → ℕ → Cpu
+returned c cause tval = record c {
+    scause = cause; stval = tval; sepc = c.pc;
+    sstatus = on_return (on_trap c.sstatus);
+}
+
+abbrev pub Bank : Type 0
+Bank = List Context
+abbrev pub Owns : ℕ → ℕ → Context → Type 0
+Owns base i c = (base + i * 8192 ≤ c.sp) × (c.sp + 272 ≤ base + i * 8192 + 8192)
+
+abbrev pub BankOk : ℕ → Bank → Type 0
+BankOk base bank = (length bank ≡ 16)
+    × ((i : ℕ) (c : Context) → get_elem? bank i ≡ some c → Owns base i c)
+
+abbrev pub Handoff : ℕ → ℕ → Bank → Context → Bank → Context → Type 0
+Handoff prev next before live after loaded =
+    (after ≡ set before prev live) × (get_elem? after next ≡ some loaded)
+
+-- The exact part of a hart serialized into TaskContext by switch.S.
+-- The twelve s registers are x8/x9 and x18..x27, not x28..x31.
+abbrev pub Live : Cpu → Context → Type 0
+Live h k =
+    (k.ra ≡ h.ra) × (k.sp ≡ h.sp)
+  × (get_elem? k.s 0 ≡ some h.s0)
+  × (get_elem? k.s 1 ≡ some h.s1)
+  × (get_elem? k.s 2 ≡ get_elem? h.x18_x31 0)
+  × (get_elem? k.s 3 ≡ get_elem? h.x18_x31 1)
+  × (get_elem? k.s 4 ≡ get_elem? h.x18_x31 2)
+  × (get_elem? k.s 5 ≡ get_elem? h.x18_x31 3)
+  × (get_elem? k.s 6 ≡ get_elem? h.x18_x31 4)
+  × (get_elem? k.s 7 ≡ get_elem? h.x18_x31 5)
+  × (get_elem? k.s 8 ≡ get_elem? h.x18_x31 6)
+  × (get_elem? k.s 9 ≡ get_elem? h.x18_x31 7)
+  × (get_elem? k.s 10 ≡ get_elem? h.x18_x31 8)
+  × (get_elem? k.s 11 ≡ get_elem? h.x18_x31 9)
+
+-- JALR clears ra's low bit. No hardware state outside the kernel
+-- continuation and the PC changes during the assembly switch itself.
+abbrev pub Resumed : Cpu → Context → Cpu → Type 0
+Resumed old k h =
+    Live h k × (h.pc ≡ bit_and k.ra 0xffff_ffff_ffff_fffe)
+  × (h.supervisor ≡ old.supervisor) × (h.sstatus ≡ old.sstatus)
+  × (h.sscratch ≡ old.sscratch) × (h.sepc ≡ old.sepc)
+  × (h.stvec ≡ old.stvec) × (h.scause ≡ old.scause) × (h.stval ≡ old.stval)
+  × (h.gp ≡ old.gp) × (h.tp ≡ old.tp) × (h.a0 ≡ old.a0)
+  × (h.a1 ≡ old.a1) × (h.a2 ≡ old.a2) × (h.a3_a6 ≡ old.a3_a6) × (h.a7 ≡ old.a7)
+  × (h.t0 ≡ old.t0) × (h.t1 ≡ old.t1) × (h.t2 ≡ old.t2)
+  × (get_elem? h.x18_x31 10 ≡ get_elem? old.x18_x31 10)
+  × (get_elem? h.x18_x31 11 ≡ get_elem? old.x18_x31 11)
+  × (get_elem? h.x18_x31 12 ≡ get_elem? old.x18_x31 12)
+  × (get_elem? h.x18_x31 13 ≡ get_elem? old.x18_x31 13)
+
+-- While a task is in U mode, sscratch points to the top of its kernel
+-- stack. In S mode sp may have descended below its trap frame.
+abbrev pub UserOwner : ℕ → ℕ → Cpu → Type 0
+UserOwner base i h = (h.supervisor ≡ false) × (h.sscratch ≡ base + (i + 1) * 8192)
+abbrev pub InKernel : ℕ → ℕ → Cpu → Type 0
+InKernel base i h = (h.supervisor ≡ true) × (base + i * 8192 ≤ h.sp)
+                  × (h.sp + 272 ≤ base + (i + 1) * 8192)
+
+-- A parked slot is never the outgoing task in this segment. Other slots
+-- may be overwritten any number of times, including by a self-switch.
+pub data Parked : ℕ → Bank → Bank → Type 0 where
+  idle : (i : ℕ) (bank : Bank) → Parked i bank bank
+  through : {i a b : ℕ} {first mid last : Bank} {save load : Context} →
+      i ≢ a → Handoff a b first save mid load → Parked i mid last → Parked i first last

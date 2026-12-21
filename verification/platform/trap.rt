@@ -1,0 +1,83 @@
+//! CSR entry, the prologue of __alltraps, and __restore followed by sret.
+use crate::kernel::trap::TrapContext;
+use super::cpu::Cpu;
+use super::csr;
+
+// A trap already routed to supervisor mode. Its eligibility is checked by
+// the event source. The board installs stvec in Direct mode.
+#[total]
+pub fn enter(cpu: &mut Cpu, cause: u64, tval: u64)
+    requires user { cpu.old.supervisor ≡ false }
+    requires direct { bit_and cpu.old.stvec 3 ≡ 0 }
+    ensures entry { cpu.new ≡ specs.machine.entered cpu.old cause tval }
+    ensures masked { bit_and cpu.new.sstatus 0x102 ≡ 0 }
+{
+    cpu.sepc = cpu.pc;
+    cpu.scause = cause;
+    cpu.stval = tval;
+    cpu.sstatus = csr::from_user(cpu.sstatus);
+    cpu.supervisor = true;
+    cpu.pc = cpu.stvec;
+}
+
+// Stop at the call to trap_handler. The top 272 bytes of this kernel stack
+// are represented by the same typed frame that the verified handler mutates.
+#[total]
+pub fn save(cpu: &mut Cpu, frame: &mut TrapContext)
+    requires kernel { cpu.old.supervisor ≡ true }
+    requires space { 272 ≤ cpu.old.sscratch }
+    ensures push { cpu.new ≡ specs.machine.pushed cpu.old }
+    ensures saved { specs.machine.Saved cpu.old frame.old frame.new }
+{
+    let stack = cpu.sscratch;
+    cpu.sscratch = cpu.sp;
+    cpu.sp = stack - 272;
+    frame.x0_x1 = [frame.x0_x1[0], cpu.ra];
+    frame.x3_x9 = [cpu.gp, frame.x3_x9[1], cpu.t0, cpu.t1, cpu.t2, cpu.s0, cpu.s1];
+    frame.a0 = cpu.a0;
+    frame.a1 = cpu.a1;
+    frame.a2 = cpu.a2;
+    frame.a3_a6 = cpu.a3_a6;
+    frame.a7 = cpu.a7;
+    frame.x18_x31 = cpu.x18_x31;
+    cpu.t0 = cpu.sstatus;
+    cpu.t1 = cpu.sepc;
+    cpu.t2 = cpu.sscratch;
+    frame.sstatus = cpu.t0;
+    frame.sepc = cpu.t1;
+    frame.sp = cpu.t2;
+    cpu.a0 = cpu.sp;
+}
+
+// Unlike ch2 the frame address is the incoming sp, even on first dispatch.
+// No value of a0 or tp is assumed on entry. __restore never loads x4.
+#[total]
+pub fn restore(cpu: &mut Cpu, frame: &TrapContext)
+    requires kernel { cpu.old.supervisor ≡ true }
+    requires space { cpu.old.sp + 272 < 2 ^ 64 }
+    requires user { bit_and frame.now.sstatus 0x100 ≡ 0 }
+    ensures resume { specs.machine.Restored cpu.old frame.now cpu.new }
+{
+    cpu.sstatus = frame.sstatus;
+    cpu.sepc = frame.sepc;
+    cpu.sscratch = frame.sp;
+    cpu.ra = frame.x0_x1[1];
+    cpu.gp = frame.x3_x9[0];
+    cpu.t0 = frame.x3_x9[2];
+    cpu.t1 = frame.x3_x9[3];
+    cpu.t2 = frame.x3_x9[4];
+    cpu.s0 = frame.x3_x9[5];
+    cpu.s1 = frame.x3_x9[6];
+    cpu.a0 = frame.a0;
+    cpu.a1 = frame.a1;
+    cpu.a2 = frame.a2;
+    cpu.a3_a6 = frame.a3_a6;
+    cpu.a7 = frame.a7;
+    cpu.x18_x31 = frame.x18_x31;
+    let top = cpu.sp + 272;
+    cpu.sp = cpu.sscratch;
+    cpu.sscratch = top;
+    cpu.sstatus = csr::to_user(cpu.sstatus);
+    cpu.supervisor = false;
+    cpu.pc = cpu.sepc;
+}

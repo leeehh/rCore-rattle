@@ -1,0 +1,157 @@
+//! Interactions between the hardware transitions and the deployed dispatch.
+//! A handler owns the current task's frame and syscall counter row.
+use crate::kernel::{dispatch, task::Scheduler, trap::TrapContext};
+use crate::platform::{
+    cpu::Cpu, memory::Memory, switch::{self, Context}, syscall::Syscalls,
+    timer::{self, Timer}, trap,
+};
+
+// A pending, unmasked interrupt enters from U. The frame outlives the
+// rescheduling decision. The handler has not yet made the __switch call.
+#[total]
+pub fn preempt(
+    cpu: &mut Cpu, frame: &mut TrapContext, tasks: &mut Scheduler,
+    port: &mut Syscalls, clock: &mut Timer, tval: u64,
+) -> u64
+    requires user { cpu.old.supervisor ≡ false × 272 ≤ cpu.old.sscratch }
+    requires direct { bit_and cpu.old.stvec 3 ≡ 0 }
+    requires live { specs.scheduler.SchedLive tasks.old }
+    requires ready { clock.old.enabled ≡ true × clock.old.pending ≡ true }
+    ensures pushed { cpu.new ≡ specs.machine.pushed (specs.machine.entered cpu.old 0x8000_0000_0000_0005 tval) }
+    ensures saved { specs.machine.Saved (specs.machine.entered cpu.old 0x8000_0000_0000_0005 tval) frame.old frame.new }
+    ensures same { port.new.counts ≡ port.old.counts }
+    ensures alarm {
+        clock.new.pending ≡ false × clock.new.enabled ≡ true × clock.new.armed ≡ true ×
+        clock.new.deadline ≡ specs.next_deadline clock.old.ticks clock.old.span
+    }
+    ensures step { specs.scheduler.SchedStep tasks.old false tasks.new × result ≡ tasks.new.current }
+    ensures active { result < 16 × specs.scheduler.SchedLive tasks.new }
+{
+    let deliver = timer::eligible(clock, cpu.supervisor, cpu.sstatus);
+    prove! { deliver ≡ true };
+    trap::enter(cpu, 0x8000_0000_0000_0005, tval);
+    trap::save(cpu, frame);
+    port.begin(clock.ticks, 0);
+    let (action, next) = dispatch::on_trap(tasks, port, clock, frame, cpu.scause);
+    prove! { action ≡ 8 };
+    next
+}
+
+// The compiler's kernel call sequence can change sp, ra, s0..s11 between
+// trap_handler and __switch. Quantify over the registers at that call site.
+#[total]
+pub fn timer_switch(
+    user: &mut Cpu, frame: &mut TrapContext, tasks: &mut Scheduler,
+    port: &mut Syscalls, clock: &mut Timer, tval: u64,
+    kernel: &mut Cpu, bank: &mut [Context; 16],
+) -> (Context, Context)
+    requires user { user.old.supervisor ≡ false × 272 ≤ user.old.sscratch }
+    requires direct { bit_and user.old.stvec 3 ≡ 0 }
+    requires live { specs.scheduler.SchedLive tasks.old }
+    requires ready { clock.old.enabled ≡ true × clock.old.pending ≡ true }
+    requires supervisor { kernel.old.supervisor ≡ true }
+    ensures preempted { frame.new.sepc ≡ user.old.pc × frame.new.a0 ≡ user.old.a0 }
+    ensures rearmed { clock.new.pending ≡ false × clock.new.armed ≡ true }
+    ensures saved { specs.machine.Live kernel.old result.0 }
+    ensures switched { specs.scheduler.HandoffStep tasks.old false tasks.new bank.old result.0 bank.new result.1 }
+    ensures loaded { specs.machine.Resumed kernel.old result.1 kernel.new }
+{
+    let prev = tasks.current;
+    let next = preempt(user, frame, tasks, port, clock, tval);
+    switch::run(kernel, bank, prev, next)
+}
+
+// Returning ecalls run all the way from a user PC to the next user PC,
+// including the pointwise memory update for TimeVal and trace.
+#[total]
+pub fn syscall_return(
+    cpu: &mut Cpu, frame: &mut TrapContext, tasks: &mut Scheduler,
+    port: &mut Syscalls, clock: &mut Timer, memory: &mut Memory, other: u8,
+)
+    requires user { cpu.old.supervisor ≡ false × 272 ≤ cpu.old.sscratch }
+    requires direct { bit_and cpu.old.stvec 3 ≡ 0 }
+    requires live { specs.scheduler.SchedLive tasks.old × clock.old.enabled ≡ true }
+    requires pc { cpu.old.pc + 4 < 2 ^ 64 }
+    requires abi { (cpu.old.a7 ≡ 64 × cpu.old.a0 ≡ 1) ⊎ cpu.old.a7 ≡ 169 ⊎ cpu.old.a7 ≡ 410 }
+    ensures advanced { cpu.new.pc ≡ cpu.old.pc + 4 × cpu.new.supervisor ≡ false }
+    ensures stack { cpu.new.sp ≡ cpu.old.sp × cpu.new.sscratch ≡ cpu.old.sscratch }
+    ensures stable { tasks.new ≡ tasks.old × clock.new ≡ clock.old }
+    ensures counted { port.new.counts ≡ specs.syscall.recorded port.old.counts cpu.old.a7 }
+    ensures write { cpu.old.a7 ≡ 64 → cpu.new.a0 ≡ cpu.old.a2 × memory.new.value ≡ memory.old.value }
+    ensures time {
+        cpu.old.a7 ≡ 169 → cpu.new.a0 ≡ 0 × memory.new.value ≡ specs.syscall.time_byte
+        cpu.old.a0 (clock.old.ticks / 10 / 1000000) ((clock.old.ticks / 10) % 1000000) memory.old.address memory.old.value
+    }
+    ensures read { cpu.old.a7 ≡ 410 → cpu.old.a0 ≡ 0 → cpu.old.a1 ≡ memory.old.address → cpu.new.a0 ≡ memory.old.value }
+    ensures store {
+        cpu.old.a7 ≡ 410 → cpu.old.a0 ≡ 1 → memory.new.value ≡
+        cond (eqb cpu.old.a1 memory.old.address) (cpu.old.a2 % 256) memory.old.value
+    }
+{
+    trap::enter(cpu, 8, 0);
+    trap::save(cpu, frame);
+    port.begin_at(clock.ticks, memory, frame.a1, other);
+    let (_, next) = dispatch::on_trap(tasks, port, clock, frame, cpu.scause);
+    prove! { next ≡ 17 };
+    port.commit(memory);
+    trap::restore(cpu, frame);
+}
+
+// A yielding caller is paused at the already-advanced PC. A caller that
+// exits or faults cannot be selected again. Terminal decisions stop before
+// the switch. In that case both returned witnesses denote the same live CPU.
+#[total]
+pub fn suspend_or_retire(
+    user: &mut Cpu, frame: &mut TrapContext, tasks: &mut Scheduler,
+    port: &mut Syscalls, clock: &mut Timer, cause: u64, tval: u64,
+    kernel: &mut Cpu, bank: &mut [Context; 16],
+) -> (Context, Context)
+    requires user { user.old.supervisor ≡ false × 272 ≤ user.old.sscratch }
+    requires direct { bit_and user.old.stvec 3 ≡ 0 }
+    requires live { specs.scheduler.SchedLive tasks.old × clock.old.enabled ≡ true }
+    requires event { (cause ≡ 8 × (user.old.a7 ≡ 124 ⊎ user.old.a7 ≡ 93)) ⊎ cause ≡ 7 ⊎ cause ≡ 15 ⊎ cause ≡ 2 }
+    requires pc { cause ≡ 8 → user.old.pc + 4 < 2 ^ 64 }
+    requires supervisor { kernel.old.supervisor ≡ true }
+    ensures frame { frame.new.sepc ≡ cond (eqb cause 8) (user.old.pc + 4) user.old.pc × frame.new.a0 ≡ user.old.a0 }
+    ensures counted { port.new.counts ≡ specs.syscall.after_counts port.old.counts cause user.old.a7 }
+    ensures clock { clock.new ≡ clock.old }
+    ensures saved { specs.machine.Live kernel.old result.0 }
+    ensures switched {
+        specs.scheduler.HandoffStep tasks.old (cond (eqb cause 8 && eqb user.old.a7 124) false true)
+            tasks.new bank.old result.0 bank.new result.1
+    }
+    ensures loaded { tasks.new.current < 16 → specs.machine.Resumed kernel.old result.1 kernel.new }
+    ensures finished { tasks.new.current ≡ 16 → specs.scheduler.Exhausted tasks.new × kernel.new ≡ kernel.old }
+{
+    let prev = tasks.current;
+    trap::enter(user, cause, tval);
+    trap::save(user, frame);
+    port.begin(clock.ticks, 0);
+    let (_, next) = dispatch::on_trap(tasks, port, clock, frame, user.scause);
+    if next < 16 {
+        switch::run(kernel, bank, prev, next)
+    } else {
+        let live = switch::capture(kernel);
+        let same = Context { ra: live.ra, sp: live.sp, s: live.s };
+        (live, same)
+    }
+}
+
+// After __switch has restored the suspended kernel continuation and the
+// compiler's stack unwinds to the same frame, return the selected task to U.
+#[total]
+pub fn resume(
+    cpu: &mut Cpu, frame: &mut TrapContext, tasks: &Scheduler, paused: u64, yielded: bool,
+)
+    requires selected { specs.scheduler.SchedLive tasks.now × tasks.now.current ≡ paused }
+    requires stack { cpu.old.supervisor ≡ true × cpu.old.sp + 272 < 2 ^ 64 }
+    requires user { bit_and frame.old.sstatus 0x100 ≡ 0 }
+    ensures restored { specs.machine.Restored cpu.old frame.new cpu.new }
+    ensures once { frame.new ≡ cond yielded (specs.syscall.yield_frame frame.old) frame.old }
+    ensures reply { cpu.new.a0 ≡ cond yielded 0 frame.old.a0 × cpu.new.pc ≡ frame.old.sepc }
+{
+    if yielded {
+        crate::kernel::trap::resume_yield(frame);
+    }
+    trap::restore(cpu, frame);
+}

@@ -1,0 +1,21 @@
+//! U → S trap and S → U return in the SPP/SPIE/SIE projection of sstatus.
+//! Other WARL bits are stable in the selected board model.
+
+#[total]
+pub fn from_user(status: u64) -> u64
+    ensures packed { result ≡ specs.machine.on_trap status }
+    ensures masked { bit_and result 0x102 ≡ 0 }
+{
+    let preserve = status & !0x122;
+    if status & 2 == 0 { preserve } else { preserve | 0x20 }
+}
+
+#[total]
+pub fn to_user(status: u64) -> u64
+    requires user { bit_and status 0x100 ≡ 0 }
+    ensures packed { result ≡ specs.machine.on_return status }
+    ensures previous { bit_and result 0x120 ≡ 0x20 }
+{
+    let preserve = status & !0x122;
+    if status & 0x20 == 0 { preserve | 0x20 } else { preserve | 0x22 }
+}

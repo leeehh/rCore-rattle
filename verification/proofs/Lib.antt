@@ -1,0 +1,62 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from rattle/library/core/proofs/Process.antt for the verification harness.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+pub mod Machine
+pub mod Scheduler
+from Rattle.rcore.crate.needs use
+    kernel-task-bit-returns-clause-one_hot-goal,
+    properties-scheduler-populate-loop-i-preserved-goal, properties-scheduler-populate-returns-clause-stable-goal
+from Rattle.rcore.crate.proofs.Scheduler use add_slot, full_bank, first_owner
+from native.Bits use bit_laws, digit_laws, two-pow-lt-two-pow
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌-◌
+from std.Path use ◌≡◌
+from native.List use lengths, elements, get_elem?-eq-get_or
+
+use Rattle.rcore.contracts {𝓁} as contracts
+use Rattle.rcore.crate.goals {𝓁} as goals
+use Rattle.rcore.crate.src
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleContracts.Steps use implementing
+from RattleDescriptions.Calls use panic
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleSep.Obtaining use learn
+from RattleSep.Statements.Steps {𝓁} use aborting
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.SepAssertion {𝓁} use second, ◌⨾◌
+from RattleSpecs.Proofs.SepScript {𝓁} use ◌>>=◌, ◌>>◌
+from RattleStatements.Proofs.Calls {𝓁} use goal_contract, known_by
+from RattleTypes.Observing use observed_possible
+from std.List use [], ◌∷◌
+from std.Option use none
+from std.Path use refl
+
+pub ruleset default_tactic = (bit_laws, digit_laws, lengths, elements, get_elem?-eq-get_or)
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  pub lang_items-failed_operator-by_hand : goals.lang_items-failed_operator
+  lang_items-failed_operator-by_hand G B g uses _ _ =
+      implementing src.lang_items-failed_operator [] (goal_contract contracts.lang_items-failed_operator-contract none B g)
+        (known_by G B.callees goals.lang_items-failed_operator-uses uses) refl refl
+        λ _ _ _ _ _. do
+          facts ← learn [ "pre" ] (second _ ⨾ observed_possible _)
+          aborting ((facts.1).2 panic (record { lower = tt }))
+
+-- Connect the initialization loop to the first S2 boundary.
+pub properties-scheduler-populate-loop-i-preserved : properties-scheduler-populate-loop-i-preserved-goal {𝓁}
+properties-scheduler-populate-loop-i-preserved known =
+  (grind, grind (add_slot {base = known.args.stacks} {i = known.loop-i.i}
+       {bank = known.loop-i.bank} {saved = known.initial-saved.result.1}
+       known.loop-i-test.is known.loop-i.invariant.1 grind))
+
+pub properties-scheduler-populate-returns-clause-stable :
+    properties-scheduler-populate-returns-clause-stable-goal {𝓁}
+properties-scheduler-populate-returns-clause-stable known =
+    first_owner {loaded = known.element-bank.value} grind (full_bank grind) grind
+
+-- A variable left shift is reduced modulo 2^64. No bit is lost for i < 16.
+pub kernel-task-bit-returns-clause-one_hot : kernel-task-bit-returns-clause-one_hot-goal {𝓁}
+kernel-task-bit-returns-clause-one_hot known =
+    let fits = two-pow-lt-two-pow known.args.i 64 known.shl.passed in grind
