@@ -1,6 +1,5 @@
 use crate::mm::{
-    FrameTracker, PageTable, PhysAddr, PhysPageNum, StepByOne, VirtAddr, frame_alloc_more,
-    frame_dealloc, kernel_token,
+    FrameTracker, PageTable, PhysAddr, PhysPageNum, VirtAddr, frame_alloc_more, kernel_token,
 };
 use crate::sync::UPIntrFreeCell;
 use alloc::vec::Vec;
@@ -8,7 +7,7 @@ use lazy_static::*;
 use virtio_drivers::Hal;
 
 lazy_static! {
-    static ref QUEUE_FRAMES: UPIntrFreeCell<Vec<FrameTracker>> =
+    static ref QUEUE_FRAMES: UPIntrFreeCell<Vec<Vec<FrameTracker>>> =
         unsafe { UPIntrFreeCell::new(Vec::new()) };
 }
 
@@ -16,21 +15,25 @@ pub struct VirtioHal;
 
 impl Hal for VirtioHal {
     fn dma_alloc(pages: usize) -> usize {
-        let trakcers = frame_alloc_more(pages);
-        let ppn_base = trakcers.as_ref().unwrap().last().unwrap().ppn;
-        QUEUE_FRAMES
-            .exclusive_access()
-            .append(&mut trakcers.unwrap());
-        let pa: PhysAddr = ppn_base.into();
-        pa.0
+        let frames = frame_alloc_more(pages).unwrap();
+        let base = frames.last().unwrap().ppn;
+        QUEUE_FRAMES.exclusive_access().push(frames);
+        PhysAddr::from(base).0
     }
 
     fn dma_dealloc(pa: usize, pages: usize) -> i32 {
-        let pa = PhysAddr::from(pa);
-        let mut ppn_base: PhysPageNum = pa.into();
-        for _ in 0..pages {
-            frame_dealloc(ppn_base);
-            ppn_base.step();
+        let base: PhysPageNum = PhysAddr::from(pa).into();
+        // Drop the owners exactly once, after the device releases this run.
+        let frames = QUEUE_FRAMES.exclusive_session(|runs| {
+            let index = runs
+                .iter()
+                .position(|run| run.len() == pages && run.last().unwrap().ppn == base)
+                .expect("unknown VirtIO DMA allocation");
+            runs.swap_remove(index)
+        });
+        for (i, frame) in frames.into_iter().rev().enumerate() {
+            assert_eq!(frame.ppn.0, base.0 + i);
+            drop(frame);
         }
         0
     }
