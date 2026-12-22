@@ -3,15 +3,33 @@ pub const MEMORY_END: usize = 0x8800_0000;
 pub const MMIO: &[(usize, usize)] = &[
     (0x0010_0000, 0x00_2000), // VIRT_TEST/RTC  in virt machine
     (0x2000000, 0x10000),
-    (0xc000000, 0x210000), // VIRT_PLIC in virt machine
-    (0x10000000, 0x9000),  // VIRT_UART0 with GPU  in virt machine
+    (VIRT_PLIC, 0x210000),
+    (VIRT_UART, 0x9000), // UART and the eight virtio-mmio slots
 ];
 
 pub type BlockDeviceImpl = crate::drivers::block::VirtIOBlock;
 pub type CharDeviceImpl = crate::drivers::chardev::NS16550a<VIRT_UART>;
 
 pub const VIRT_PLIC: usize = 0xC00_0000;
+pub const PLIC_NDEV: usize = 95;
 pub const VIRT_UART: usize = 0x1000_0000;
+
+const MOUSE_IRQ: usize = 5;
+const KEYBOARD_IRQ: usize = 6;
+const BLOCK_IRQ: usize = 8;
+const UART_IRQ: usize = 10;
+
+// QEMU virt routes virtio-mmio-bus.N to PLIC source N + 1.
+const fn virtio_mmio(irq: usize) -> usize {
+    0x1000_1000 + (irq - 1) * 0x1000
+}
+
+pub const VIRTIO_NET: usize = virtio_mmio(4);
+pub const VIRTIO_MOUSE: usize = virtio_mmio(MOUSE_IRQ);
+pub const VIRTIO_KEYBOARD: usize = virtio_mmio(KEYBOARD_IRQ);
+pub const VIRTIO_GPU: usize = virtio_mmio(7);
+pub const VIRTIO_BLOCK: usize = virtio_mmio(BLOCK_IRQ);
+
 #[allow(unused)]
 pub const VIRTGPU_XRES: u32 = 1280;
 #[allow(unused)]
@@ -30,8 +48,7 @@ pub fn device_init() {
     let machine = IntrTargetPriority::Machine;
     plic.set_threshold(hart_id, supervisor, 0);
     plic.set_threshold(hart_id, machine, 1);
-    //irq nums: 5 keyboard, 6 mouse, 8 block, 10 uart
-    for intr_src_id in [5usize, 6, 8, 10] {
+    for intr_src_id in [MOUSE_IRQ, KEYBOARD_IRQ, BLOCK_IRQ, UART_IRQ] {
         plic.enable(hart_id, supervisor, intr_src_id);
         plic.set_priority(intr_src_id, 1);
     }
@@ -43,11 +60,11 @@ pub fn device_init() {
 pub fn irq_handler() {
     let mut plic = unsafe { PLIC::new(VIRT_PLIC) };
     let intr_src_id = plic.claim(0, IntrTargetPriority::Supervisor);
-    match intr_src_id {
-        5 => KEYBOARD_DEVICE.handle_irq(),
-        6 => MOUSE_DEVICE.handle_irq(),
-        8 => BLOCK_DEVICE.handle_irq(),
-        10 => UART.handle_irq(),
+    match intr_src_id as usize {
+        MOUSE_IRQ => MOUSE_DEVICE.handle_irq(),
+        KEYBOARD_IRQ => KEYBOARD_DEVICE.handle_irq(),
+        BLOCK_IRQ => BLOCK_DEVICE.handle_irq(),
+        UART_IRQ => UART.handle_irq(),
         _ => panic!("unsupported IRQ {}", intr_src_id),
     }
     plic.complete(0, IntrTargetPriority::Supervisor, intr_src_id);

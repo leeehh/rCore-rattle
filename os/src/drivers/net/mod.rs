@@ -1,12 +1,11 @@
 use core::any::Any;
 
+use crate::board::VIRTIO_NET;
 use crate::drivers::virtio::VirtioHal;
 use crate::sync::UPIntrFreeCell;
 use alloc::sync::Arc;
 use lazy_static::*;
 use virtio_drivers::{VirtIOHeader, VirtIONet};
-
-const VIRTIO8: usize = 0x10004000;
 
 lazy_static! {
     pub static ref NET_DEVICE: Arc<dyn NetDevice> = Arc::new(VirtIONetWrapper::new());
@@ -38,7 +37,7 @@ impl NetDevice for VirtIONetWrapper {
 impl VirtIONetWrapper {
     pub fn new() -> Self {
         unsafe {
-            let virtio = VirtIONet::<VirtioHal>::new(&mut *(VIRTIO8 as *mut VirtIOHeader))
+            let virtio = VirtIONet::<VirtioHal>::new(&mut *(VIRTIO_NET as *mut VirtIOHeader))
                 .expect("can't create net device by virtio");
             VirtIONetWrapper(UPIntrFreeCell::new(virtio))
         }

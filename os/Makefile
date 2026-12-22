@@ -81,18 +81,18 @@ disasm-vim: kernel
 
 run: run-inner
 
-# Drivers depend on this order for virtio-mmio addresses and PLIC interrupt IDs.
+# Pin devices to the virtio-mmio slots used by src/boards/qemu.rs.
 QEMU_ARGS := -machine virt \
 			 -bios $(BOOTLOADER) \
 			 -serial stdio \
 			 $(GUI_OPTION) \
 			 -device loader,file=$(KERNEL_BIN),addr=$(KERNEL_ENTRY_PA) \
 			 -drive file=$(FS_IMG),if=none,format=raw,id=x0 \
-			 -device virtio-blk-device,drive=x0 \
-			 -device virtio-gpu-device \
-			 -device virtio-keyboard-device \
-			 -device virtio-mouse-device \
-			 -device virtio-net-device,netdev=net0 \
+			 -device virtio-blk-device,bus=virtio-mmio-bus.7,drive=x0 \
+			 -device virtio-gpu-device,bus=virtio-mmio-bus.6 \
+			 -device virtio-keyboard-device,bus=virtio-mmio-bus.5 \
+			 -device virtio-mouse-device,bus=virtio-mmio-bus.4 \
+			 -device virtio-net-device,bus=virtio-mmio-bus.3,netdev=net0 \
 			 -netdev user,id=net0,hostfwd=udp::6200-:2000,hostfwd=tcp::6201-:80
 
 fdt:

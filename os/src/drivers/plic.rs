@@ -1,3 +1,5 @@
+use crate::board::PLIC_NDEV;
+
 #[allow(clippy::upper_case_acronyms)]
 pub struct PLIC {
     base_addr: usize,
@@ -17,7 +19,7 @@ impl IntrTargetPriority {
 
 impl PLIC {
     fn priority_ptr(&self, intr_source_id: usize) -> *mut u32 {
-        assert!(intr_source_id > 0 && intr_source_id <= 132);
+        assert!((1..=PLIC_NDEV).contains(&intr_source_id));
         (self.base_addr + intr_source_id * 4) as *mut u32
     }
     fn hart_id_with_priority(hart_id: usize, target_priority: IntrTargetPriority) -> usize {
@@ -30,6 +32,7 @@ impl PLIC {
         target_priority: IntrTargetPriority,
         intr_source_id: usize,
     ) -> (*mut u32, usize) {
+        assert!((1..=PLIC_NDEV).contains(&intr_source_id));
         let id = Self::hart_id_with_priority(hart_id, target_priority);
         let (reg_id, reg_shift) = (intr_source_id / 32, intr_source_id % 32);
         (
