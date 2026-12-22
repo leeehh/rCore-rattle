@@ -1,0 +1,91 @@
+//! Sparse page-table instance and a projection at any physical user byte.
+use crate::hal::walk::{PhysMem, UserBytes};
+
+#[derive(Drop)]
+pub struct Pair {
+    pub first: u64,
+    pub second: u64,
+}
+
+impl PhysMem for Pair {
+    ghost words = { λ p. specs.walk.pair p.first p.second };
+
+    #[total]
+    fn read_pte(&self, page: u64, index: u64) -> u64 {
+        if page == 1 && index == 0 {
+            2049
+        } else if page == 2 && index == 0 {
+            3073
+        } else if page == 3 && index == 0 {
+            self.first
+        } else if page == 3 && index == 1 {
+            self.second
+        } else {
+            0
+        }
+    }
+}
+
+#[derive(Drop)]
+pub struct Byte {
+    pub address: u64,
+    pub value: u8,
+    pub sample: u8,
+    pub us: u64,
+}
+
+impl UserBytes for Byte {
+    ghost watch = { λ p. p.address };
+    ghost byte = { λ p. p.value };
+    ghost other = { λ p. p.sample };
+    ghost micros = { λ p. p.us };
+
+    #[total]
+    fn read_user_byte(&self, pa: u64) -> u8 {
+        if pa == self.address { self.value } else { self.sample }
+    }
+
+    #[total]
+    fn write_user_byte(&mut self, pa: u64, value: u8) {
+        if pa == self.address {
+            self.value = value;
+        }
+    }
+
+    #[total]
+    fn sample_us(&self) -> u64 { self.us }
+
+    #[total]
+    fn copy_le(&mut self, dst: u64, off: u64, len: u64, sec: u64, usec: u64) {
+        if self.address >= dst && self.address - dst < len {
+            let i = off + (self.address - dst);
+            if i < 8 {
+                self.value = ((sec >> (i * 8)) % 256) as u8;
+            } else {
+                self.value = ((usec >> ((i - 8) * 8)) % 256) as u8;
+            }
+        }
+    }
+}
+
+/// A pointwise projection of the physical source addresses of stdout.
+#[derive(Drop)]
+pub struct Stream {
+    pub offset: u64,
+    pub cursor: u64,
+    pub from: u64,
+}
+
+impl crate::hal::walk::Output for Stream {
+    ghost watch = { λ s. s.offset };
+    ghost count = { λ s. s.cursor };
+    ghost source = { λ s. s.from };
+
+    #[total]
+    fn fragment(&mut self, pa: u64, n: u64) {
+        if self.cursor <= self.offset && self.offset < self.cursor + n {
+            self.from = pa + (self.offset - self.cursor);
+        }
+        self.cursor += n;
+    }
+}

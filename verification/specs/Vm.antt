@@ -1,0 +1,121 @@
+from std.Logic use ◌⊎◌
+from Rattle.rcore.specs.Walk use Words, lookup, ppn, canonical, hardware
+from Prim.Native.Nat use ℕ, ◌<◌, bit_and, ◌+◌, ◌/◌, ◌%◌, ◌*◌, ◌^◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use ◌≡◌
+
+-- Projection on user-visible leaves and the return rights for physical pages.
+-- Owner (0,0) denotes a free page, (0,1) a reserved or supervisor-only frame.
+-- A user owner records (task+1, vpn), so aliases within a task are checked too.
+pub record Space : Type 0 where
+  pub leaf : ℕ → ℕ → ℕ
+  pub owner : ℕ → ℕ × ℕ
+
+abbrev pub Valid : Space → Type 0
+Valid s = (i v : ℕ) → bit_and (s.leaf i v) 17 ≡ 17 →
+    s.owner (ppn (s.leaf i v)) ≡ (i + 1, v)
+
+abbrev pub Init : Space → Type 0
+Init s = (i v : ℕ) → bit_and (s.leaf i v) 17 ≡ 17 → ⊥
+
+abbrev pub track : Space → ℕ → (ℕ × ℕ) → Space
+track s p tag = record s { owner = λ x. cond (eqb x p) tag (s.owner x); }
+
+abbrev pub put : Space → ℕ → ℕ → ℕ → Space
+put s i v e = record s {
+    leaf = λ j u. cond (eqb i j && eqb v u) e (s.leaf j u);
+}
+
+-- Both the data frame and additional table pages may be held before the
+-- leaf is published. An unsuccessful call can stop after any prefix.
+pub data VmStep : Space → Space → Type 0 where
+  reserve : (s : Space) (i v p : ℕ) → s.owner p ≡ (0, 0) →
+    VmStep s (track s p (i + 1, v))
+  install : (s : Space) (i v e : ℕ) → s.owner (ppn e) ≡ (i + 1, v) →
+    s.leaf i v ≡ 0 → VmStep s (put s i v e)
+  revoke : (s : Space) (i v : ℕ) → VmStep s (put s i v 0)
+  release : (s : Space) (i v p : ℕ) → s.owner p ≡ (i + 1, v) →
+    s.leaf i v ≡ 0 → VmStep s (track s p (0, 0))
+  retain : (s : Space) → VmStep s s
+
+pub data VmSteps : Space → Space → Type 0 where
+  begin : (s : Space) → VmSteps s s
+  next : {s t u : Space} → VmStep s t → VmSteps t u → VmSteps s u
+
+abbrev pub vpn : ℕ → ℕ
+vpn va = (va / 4096) % (2 ^ 27)
+
+-- Refinement boundary for a stable, synchronized root. The underlying
+-- three reads use the same function of physical frame and PTE index as HAL.
+abbrev pub Represents : Space → Words → ℕ → ℕ → Type 0
+Represents s words root i = (a : ℕ) → (lookup words root a).0 ≡ true →
+    s.leaf i (vpn a) ≡ (lookup words root a).1
+
+abbrev pub UserAccess : Words → ℕ → ℕ → ℕ → ℕ → Type 0
+UserAccess words root va need pa =
+    let slot = lookup words root va
+    in ((need ≡ 2) ⊎ (need ≡ 4) ⊎ (need ≡ 8)) × (canonical va ≡ true) × (slot.0 ≡ true) × (hardware slot.1 need ≡ true)
+        × (pa ≡ ppn slot.1 * 4096 + (va % 4096))
+
+-- The key i is a logical image identity, never a reusable PID, satp or
+-- frame number. Fork and successful exec both issue a new key. An image
+-- under construction may own data before its process enters Ready.
+pub record Pool : Type 0 where
+  pub mem : Space
+  pub active : ℕ → Bool
+  pub fresh : ℕ
+
+abbrev pub Dead : Pool → ℕ → Type 0
+Dead s i = (i < s.fresh) × (s.active i ≡ false)
+
+abbrev pub Open : Pool → ℕ → Type 0
+Open s i = (i < s.fresh) × (s.active i ≡ true)
+
+abbrev pub issue : Pool → Pool
+issue s = record s {
+    active = λ i. cond (eqb i s.fresh) true (s.active i);
+    fresh = s.fresh + 1;
+}
+
+abbrev pub close : Pool → ℕ → Pool
+close s i = record s { active = λ j. cond (eqb i j) false (s.active j); }
+
+abbrev pub edit : Pool → Space → Pool
+edit s m = record s { mem = m; }
+
+-- A closed image can shrink but cannot acquire frames or publish new
+-- leaves. Claims beyond the 27-bit VPN domain represent dynamic private
+-- resources (page tables and kernel stacks), never user-accessible VPNs.
+pub data Change : Pool → Pool → Type 0 where
+  create : (s : Pool) → Change s (issue s)
+  retire : (s : Pool) (i : ℕ) → Open s i → Change s (close s i)
+  acquire : (s : Pool) (i v p : ℕ) → Open s i → s.mem.owner p ≡ (0, 0) →
+    Change s (edit s (track s.mem p (i + 1, v)))
+  publish : (s : Pool) (i v e : ℕ) → Open s i → v < 0x8000000 →
+    s.mem.owner (ppn e) ≡ (i + 1, v) → s.mem.leaf i v ≡ 0 →
+    Change s (edit s (put s.mem i v e))
+  clear : (s : Pool) (i v : ℕ) → Change s (edit s (put s.mem i v 0))
+  relinquish : (s : Pool) (i v p : ℕ) → s.mem.owner p ≡ (i + 1, v) →
+    s.mem.leaf i v ≡ 0 → Change s (edit s (track s.mem p (0, 0)))
+
+pub data History : Pool → Pool → Type 0 where
+  here : (s : Pool) → History s s
+  later : {s t u : Pool} → Change s t → History t u → History s u
+
+-- One step of the shared unmap loop, restricted to the just-installed
+-- mmap prefix or to one area of a retiring image. The entry and its
+-- frame are read before the leaf is cleared. Other images, all unrelated
+-- frames, and references to intermediate tables survive.
+abbrev pub data_page : Pool → ℕ → ℕ → ℕ
+data_page s i v = ppn (s.mem.leaf i v)
+
+abbrev pub free_page : Pool → ℕ → ℕ → Pool
+free_page s i v =
+    edit s (track (put s.mem i v 0) (data_page s i v) (0, 0))
+
+pub data Drain : Pool → ℕ → ℕ → ℕ → Pool → Type 0 where
+  empty_range : (s : Pool) (i b : ℕ) → Drain s i b b s
+  erase : (s : Pool) (i a b : ℕ) {t : Pool} → a < b →
+    s.mem.owner (data_page s i a) ≡ (i + 1, a) →
+    Drain (free_page s i a) i (a + 1) b t → Drain s i a b t

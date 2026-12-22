@@ -1,0 +1,67 @@
+//! Model the format string and arguments before the SBI output loop.
+
+use crate::hal::Layout;
+
+// The shared macros append the newline with concat!. Model only the two
+// argument shapes used by this chapter. Other shapes fail at expansion.
+#[derive(Drop)]
+pub struct Arguments<'a> {
+    pub fmt: &'a str,
+    pub count: u8,
+    pub first: u64,
+    pub second: u64,
+}
+
+macro_rules! format_args {
+    ($fmt:expr) => {
+        $crate::Arguments { fmt: $fmt, count: 0, first: 0, second: 0 }
+    };
+    ($fmt:expr, $a:expr, $b:expr $(,)?) => {
+        $crate::Arguments { fmt: $fmt, count: 2, first: $a, second: $b }
+    };
+}
+
+#[derive(Drop)]
+pub struct Console {
+    pub stage: u8,
+    pub remaining: u8,
+    ghost before_exit: { stage < specs.sent },
+}
+
+impl Console {
+    #[total]
+    pub fn init_log(&mut self, ceiling: u8)
+        requires { self.old.stage ≡ specs.cold }
+        ensures ready { self.new.stage ≡ specs.ready }
+        ensures levels { self.new.remaining ≡ ceiling }
+    {
+        self.stage = 1;
+        self.remaining = ceiling;
+    }
+
+    #[total]
+    pub fn print(&mut self, args: Arguments<'_>, layout: &Layout)
+        requires state { (self.old.stage ≡ specs.ready) ⊎ (self.old.stage ≡ specs.printing) }
+        requires active { self.old.stage ≡ specs.printing → 0 < self.old.remaining }
+        requires message { args.fmt.bytes.now ≡ specs.message self.old.stage self.old.remaining }
+        requires count { args.count ≡ specs.count self.old.stage }
+        requires first { self.old.stage ≡ specs.printing → args.first ≡ specs.first layout.now self.old.remaining }
+        requires second { self.old.stage ≡ specs.printing → args.second ≡ specs.second layout.now self.old.remaining }
+        ensures printing { self.new.stage ≡ specs.printing }
+        ensures levels { self.new.remaining ≡ specs.after_line self.old.stage self.old.remaining }
+    {
+        if self.stage == 1 {
+            self.stage = 2;
+        } else {
+            self.remaining = self.remaining - 1;
+        }
+    }
+
+    #[total]
+    pub fn report_panic(&mut self)
+        requires { self.old.stage ≡ specs.cold }
+        ensures { self.new.stage ≡ specs.panicked }
+    {
+        self.stage = 3;
+    }
+}

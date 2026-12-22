@@ -1,0 +1,91 @@
+//! One-sector cache and observation ports for shared easy-fs traversals.
+//! Every transfer carries an arbitrary relative observation point.
+#[derive(Drop)]
+pub struct Line {
+    pub modified: bool,
+    pub disk: u8,
+    pub latest: u8,
+}
+
+impl crate::verified::cache::Line for Line {
+    ghost dirty = { λ s. s.modified };
+    ghost disk = { λ s. s.disk };
+    ghost latest = { λ s. s.latest };
+
+    #[total]
+    fn modified(&self) -> bool { self.modified }
+
+    #[total]
+    fn write_back(&mut self) { self.disk = self.latest; }
+
+    #[total]
+    fn clean(&mut self) { self.modified = false; }
+}
+
+/// A one-slot volume with padding tests the last valid bit and exhaustion.
+#[derive(Drop)]
+pub struct Last {
+    pub taken: bool,
+}
+
+impl crate::verified::bitmap::Bits for Last {
+    ghost used = { λ s i. cond (eqb i 0) s.taken false };
+    ghost capacity = { λ _. 1 };
+
+    #[total]
+    fn test(&self, bit: u64) -> bool { self.taken }
+
+    #[total]
+    fn store(&mut self, bit: u64, value: bool) { self.taken = value; }
+}
+
+#[derive(Drop)]
+pub struct Tree {
+    pub start: u64,
+    pub current: u64,
+    pub watch: u64,
+    pub source: u32,
+    pub target: u32,
+    ghost order: { start ≤ current },
+}
+
+impl crate::verified::inode::Tree for Tree {
+    ghost cursor = { λ s. s.current };
+    ghost watch = { λ s. s.watch };
+    ghost source = { λ s. s.source };
+    ghost target = { λ s. s.target };
+    ghost visits = { λ s. specs.frames.changed s.start s.current s.watch 0 1 };
+
+    #[total]
+    fn visit(&mut self, slot: (u8, u64, u64)) {
+        if self.current == self.watch {
+            self.target = self.source;
+        }
+        self.current += 1;
+    }
+}
+
+#[derive(Drop)]
+pub struct Io {
+    pub base: u64,
+    pub done: u64,
+    pub watch: u64,
+    pub source: u8,
+    pub target: u8,
+}
+
+impl crate::verified::inode::Transfer for Io {
+    ghost base = { λ s. s.base };
+    ghost cursor = { λ s. s.done };
+    ghost watch = { λ s. s.watch };
+    ghost source = { λ s. s.source };
+    ghost target = { λ s. s.target };
+
+    #[total]
+    fn fragment(&mut self, block:u64, offset:u64, position:u64, count:u64) {
+        if position <= self.watch && self.watch < position + count {
+            self.target = self.source;
+        }
+        self.done = position + count;
+    }
+}

@@ -1,0 +1,138 @@
+-- Identities 0, 1, 2 mean vacant, stdin and stdout. Higher identities
+-- are fresh open descriptions, shared across fork but never recycled.
+from Rattle.rcore.specs.Directory use Namespace, put, append, erase, member
+from Rattle.rcore.specs.Process use Family
+from Rattle.rcore.specs.Syscall use allowed, permission, extent, intent
+from Rattle.rcore.specs.Walk use Words, translate, Accessible
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
+from std.List use List
+
+pub record Files : Type 0 where
+  pub dir : Namespace
+  pub slot : ℕ → ℕ → ℕ
+  pub last : ℕ
+  pub inode : ℕ → ℕ
+  pub stamp : ℕ → ℕ
+  pub canRead : ℕ → Bool
+  pub canWrite : ℕ → Bool
+  pub pos : ℕ → ℕ
+  pub size : ℕ → ℕ
+  pub bytes : ℕ → ℕ → ℕ
+
+abbrev pub standard : ℕ → ℕ
+standard fd = cond (eqb fd 0) 1 (cond (ltb fd 3) 2 0)
+
+abbrev pub initial : Namespace → (ℕ → ℕ) → (ℕ → ℕ → ℕ) → Files
+initial dir size bytes = record {
+    dir = dir; size = size; bytes = bytes; last = 2;
+    slot = λ p fd. cond (eqb p 0) (standard fd) 0;
+    inode = λ _. 0; stamp = λ _. 0; pos = λ _. 0;
+    canRead = λ _. false; canWrite = λ _. false;
+}
+
+abbrev pub Valid : Family → Files → Type 0
+Valid f s = 2 ≤ s.last × ((p fd : ℕ) → s.slot p fd ≤ s.last)
+    × ((p fd : ℕ) → f.mode p ≢ 1 → s.slot p fd ≡ 0)
+
+abbrev pub child : Files → ℕ → ℕ → Bool → Files
+child s p c fork = record s {
+    slot = λ q fd. cond (eqb q c) (cond fork (s.slot p fd) (standard fd)) (s.slot q fd);
+}
+
+abbrev pub exited : Files → ℕ → Files
+exited s p = record s { slot = λ q fd. cond (eqb q p) 0 (s.slot q fd); }
+
+abbrev pub set : Files → ℕ → ℕ → ℕ → Files
+set s p fd obj = record s {
+    slot = λ q n. cond (eqb q p && eqb n fd) obj (s.slot q n);
+}
+
+abbrev pub Free : Files → ℕ → ℕ → Type 0
+Free s p fd = (s.slot p fd ≡ 0) × ((i : ℕ) → i < fd → s.slot p i ≢ 0)
+
+-- Both create and truncate reset contents. Reopening a linked inode
+-- preserves the identity and offsets of all existing descriptions.
+abbrev pub opened : Files → Namespace → ℕ → ℕ → ℕ → ℕ → Bool → Files
+opened s d p fd id flags reset =
+    let obj = s.last + 1 in
+    record (set s p fd obj) {
+      dir = d; last = obj;
+      inode = put s.inode obj id;
+      stamp = put s.stamp obj (d.generation id);
+      canRead = λ h. cond (eqb h obj) (eqb (flags % 2) 0) (s.canRead h);
+      canWrite = λ h. cond (eqb h obj) (ltb 0 flags) (s.canWrite h);
+      pos = put s.pos obj 0;
+      size = λ i. cond (reset && eqb i id) 0 (s.size i);
+      bytes = λ i j. cond (reset && eqb i id) 0 (s.bytes i j);
+    }
+
+abbrev pub Live : Files → ℕ → Type 0
+Live s obj = 2 < obj × (0 < s.inode obj)
+    × (s.stamp obj ≡ s.dir.generation (s.inode obj)) × (0 < s.dir.links (s.inode obj))
+
+-- The physical snapshot is taken anew at each call. No user references
+-- are retained over an image change, switch, or return to userspace.
+pub record Request : Type 0 where
+  pub fd : ℕ
+  pub va : ℕ
+  pub len : ℕ
+  pub writing : Bool
+  pub ram : ℕ → ℕ
+
+abbrev pub grant : Words → ℕ → Files → ℕ → Request → Type 0
+grant w root s p r =
+    let h = s.slot p r.fd in
+    Live s h × (allowed r.writing (s.canRead h) (s.canWrite h) (s.pos h) r.len ≡ true)
+    × (r.va + r.len < 0x10000000000000000)
+    × Accessible (permission r.writing) w root r.va (r.va + r.len)
+
+abbrev pub amount : Files → ℕ → Request → ℕ
+amount s h r = extent r.writing (s.size (s.inode h)) (s.pos h) r.len
+
+abbrev pub landed : Words → ℕ → Request → ℕ → ℕ
+landed w root r j = (translate w root (r.va + j) (permission r.writing)).1
+
+-- The VFS zeroes reclaimed sectors. A write beyond EOF after truncate
+-- fills the gap with zeroes. A zero-length write has no effect.
+abbrev pub moved : Words → ℕ → Files → ℕ → Request → Files
+moved w root s h r =
+    let id = s.inode h in
+    let n = amount s h r in
+    let end = s.pos h + n in
+    let change : ℕ → Bool = λ i. r.writing && eqb i id && ltb 0 n in
+    record s {
+      pos = put s.pos h end;
+      size = λ i. cond (change i && ltb (s.size i) end) end (s.size i);
+      bytes = λ i j. cond (change i && ltb j end)
+        (cond (ltb j (s.pos h)) (cond (ltb j (s.size i)) (s.bytes i j) 0)
+              (r.ram (landed w root r (j - s.pos h))))
+        (s.bytes i j);
+    }
+
+-- Logical user-buffer view after the transfer, indexed by relative byte.
+abbrev pub buffer : Words → ℕ → Files → ℕ → Request → ℕ → ℕ
+buffer w root s h r j = cond r.writing (r.ram (landed w root r j))
+    (cond (ltb j (amount s h r)) (s.bytes (s.inode h) (s.pos h + j))
+          (r.ram (landed w root r j)))
+
+pub data Action (keys : List ℕ) (w : Words) (root p : ℕ) : Files → Files → Type 0 where
+  existing : (s : Files) (key fd flags : ℕ) → Free s p fd → 0 < s.dir.entries key →
+    0 < intent flags true → Action keys w root p s
+      (opened s s.dir p fd (s.dir.entries key) flags (eqb (intent flags true) 3))
+  fresh : (s : Files) (key fd flags id : ℕ) → Free s p fd → intent flags false ≡ 2 →
+    member keys key ≡ true → s.dir.entries key ≡ 0 → 0 < id → s.dir.links id ≡ 0 →
+    Action keys w root p s (opened s (append s.dir key id) p fd id flags true)
+  close : (s : Files) (fd : ℕ) → 0 < s.slot p fd → Action keys w root p s (set s p fd 0)
+  alias : (s : Files) (old key id : ℕ) → member keys key ≡ true →
+    s.dir.entries key ≡ 0 → s.dir.entries old ≡ id → 0 < id → 0 < s.dir.links id →
+    s.dir.links id < 0xffffffff → Action keys w root p s (record s { dir = append s.dir key id; })
+  remove : (s : Files) (key id : ℕ) → s.dir.entries key ≡ id → 0 < id →
+    0 < s.dir.links id → (s.dir.links id ≡ 1 → s.dir.generation id < 0xffffffffffffffff) →
+    Action keys w root p s (record s { dir = erase s.dir key id; })
+  transfer : (s : Files) (r : Request) → grant w root s p r →
+    Action keys w root p s (moved w root s (s.slot p r.fd) r)
+  unchanged : (s : Files) → Action keys w root p s s

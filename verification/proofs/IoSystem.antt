@@ -1,0 +1,220 @@
+-- Extend the S2/S3/S4 execution with the descriptors and filesystem.
+-- A birth commits its FD row in the same step as process publication.
+-- Exec changes the image while retaining that row. Exit removes it
+-- before the zombie becomes collectible. PID reuse creates a new row.
+from Rattle.rcore.crate.proofs.System use Event, Aligned, Trace, run, stop,
+    schedule, memory, birth, swap, terminate, collect, project_trace, join
+from Rattle.rcore.specs.Switch use Spaces, State, Stable, root
+from Rattle.rcore.specs.Vm use Pool, Init, History, Represents, vpn
+from Rattle.rcore.specs.Process use Family, Valid as FamilyValid
+from Rattle.rcore.specs.Files use Files, child, exited, Valid, Action, Request,
+    grant, amount, moved, landed, Live, buffer
+from Rattle.rcore.specs.Directory use Valid as Named, Step, Steps, unchanged, more, here, erase
+from Rattle.rcore.specs.Files use existing, fresh, alias, remove, close, transfer, unchanged as idle
+from Rattle.rcore.specs.Storage use Allocation, Valid as Allocated, Changes, rank, leaf, physical
+from Rattle.rcore.crate.proofs.Storage use unique_block
+from Rattle.rcore.crate.proofs.Files use rejected
+from Rattle.rcore.specs.Device use DeviceState, DeviceSteps, span
+from Rattle.rcore.specs.Syscall use permission
+from Rattle.rcore.specs.Walk use Words, translate, Accessible
+from native.Bool use ltb
+from std.Bool use cond
+from Rattle.rcore.crate.proofs.Device use Pinned, pinned, untouched
+from Rattle.rcore.crate.proofs.Files use directory, preserve, progress, read_byte, write_byte
+from Rattle.rcore.crate.proofs.Directory use invariant
+from Rattle.rcore.crate.proofs.Switch use unique_execution
+from Rattle.rcore.crate.proofs.Vm use project, software_access
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌/◌, ◌*◌
+from std.Bool use Bool, true, false
+from std.List use List
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
+
+abbrev pub evolve : {m : Spaces} {pid : ℕ → ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} →
+    Event m pid a f h b g k → Bool → Files → Files
+evolve (schedule a b f h step same) fork s = s
+evolve (memory a f h k change keep) fork s = s
+evolve (birth a f h p c ctx running current parent free novel active step) fork s = child s p c fork
+evolve (swap a f h p running current live novel active old step) fork s = s
+evolve (terminate a f h p code running current nz live old step) fork s = exited s p
+evolve (collect a f h p c running current live edge dead) fork s = s
+
+pub commit : {m : Spaces} {pid : ℕ → ℕ} {keys : List ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} {s : Files} →
+    (event : Event m pid a f h b g k) (fork : Bool) → Valid f s →
+    Valid g (evolve event fork s) × Step keys s.dir (evolve event fork s).dir
+commit (schedule a b f h step same) fork valid = (valid, unchanged _)
+commit (memory a f h k change keep) fork valid = (valid, unchanged _)
+commit (birth a f h p c ctx running current parent free novel active step) fork (limit, ids, empty) =
+    ((limit, λ q fd. grind (ids q fd, ids p fd), λ q fd dead. grind (empty q fd)), unchanged _)
+commit (swap a f h p running current live novel active old step) fork valid = (valid, unchanged _)
+commit (terminate a f h p code running current nz live old step) fork (limit, ids, empty) =
+    ((limit, λ q fd. grind (ids q fd), λ q fd dead. grind (empty q fd)), unchanged _)
+commit (collect a f h p c running current live edge dead) fork (limit, ids, empty) =
+    ((limit, ids, λ q fd gone. grind (empty q fd)), unchanged _)
+
+pub data Run (m : Spaces) (pid : ℕ → ℕ) (keys : List ℕ) :
+    State → Family → Pool → Files → State → Family → Pool → Files → Type 0 where
+  done : (a : State) (f : Family) (h : Pool) (s : Files) → Run m pid keys a f h s a f h s
+  kernel : {a b c : State} {f g l : Family} {h k z : Pool} {s u : Files} →
+    (event : Event m pid a f h b g k) (fork : Bool) →
+    Run m pid keys b g k (evolve event fork s) c l z u → Run m pid keys a f h s c l z u
+  file : {a c : State} {f l : Family} {h z : Pool} {s t u : Files} →
+    a.running ≡ true → f.mode (pid a.current) ≡ 1 →
+    Action keys m.words (root (m.token a.current)) (pid a.current) s t →
+    Run m pid keys a f h t c l z u → Run m pid keys a f h s c l z u
+
+pub projections : {m : Spaces} {pid : ℕ → ℕ} {keys : List ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} {s t : Files} →
+    Valid f s → Run m pid keys a f h s b g k t →
+    Valid g t × Steps keys s.dir t.dir × Trace m pid a f h b g k
+projections valid (done a f h s) = (valid, here s.dir, stop a f h)
+projections {keys = keys} {s = s} valid (kernel event fork rest) =
+    let (next, step) = commit {keys = keys} {s = s} event fork valid in
+    let (last, path, trace) = projections next rest in
+    (last, more step path, run event trace)
+projections {f = f} valid (file running live action rest) =
+    let (last, path, trace) = projections (preserve {f = f} valid live action) rest in
+    (last, more (directory action) path, trace)
+
+-- Recover the preflight probe on the page of an arbitrary byte.
+-- This is exactly the Accessible predicate discharged by transfer.
+pub accessible_byte : (w : Words) (addr va len need j : ℕ) →
+    Accessible need w addr va (va + len) → j < len →
+    (translate w addr (va + j) need).0 ≡ true
+accessible_byte w addr va len need j ok bound =
+    let page = ((va + j) / 4096) * 4096 in
+    let probe = cond (ltb va page) page va in
+    grind (ok probe grind grind grind)
+
+-- For an arbitrary delivered byte of a successful regular-file call,
+-- recover the running image, unique PID, descriptor and physical owner
+-- from ONE prefix. Even an in-flight device transaction cannot write
+-- into this user frame. RAM below is the sampled pre-call memory.
+pub io_byte : {m : Spaces} {pid : ℕ → ℕ} {keys : List ℕ}
+    {a : State} {f : Family} {h : Pool} {s : Files}
+    {b : State} {g : Family} {k : Pool} {t : Files}
+    {initial : Pool} {base : ℕ} {x y : DeviceState} →
+    Stable m a → FamilyValid f → Aligned pid a f h →
+    Valid f s → Named keys s.dir → Run m pid keys a f h s b g k t →
+    b.running ≡ true → Init initial.mem → History initial h → Pinned initial base →
+    DeviceSteps base x y → Represents k.mem m.words (root (m.token b.current)) b.current →
+    (r : Request) → grant m.words (root (m.token b.current)) t (pid b.current) r →
+    (j : ℕ) → j < amount t (t.slot (pid b.current) r.fd) r →
+    let p = pid b.current in
+    let obj = t.slot p r.fd in
+    let address = root (m.token b.current) in
+    let pa = landed m.words address r j in
+    let u = moved m.words address t obj r in
+    Valid g t × Named keys t.dir
+    × (g.mode p ≡ 1) × (g.image p ≡ b.current)
+    × ((q : ℕ) → g.mode q ≡ 1 → g.image q ≡ b.current → q ≡ p)
+    × Live t obj × (obj ≤ t.last)
+    × (k.mem.owner (pa / 4096) ≡ (g.image p + 1, vpn (r.va + j)))
+    × (pa / 4096 ≢ 0x10001) × (span base 12288 pa ≡ false) × (y.external pa ≡ x.external pa)
+    × ((q n : ℕ) → t.slot q n ≡ obj → u.pos (u.slot q n) ≡ t.pos obj + amount t obj r)
+    × ((other : ℕ) → other ≢ obj → u.pos other ≡ t.pos other)
+    × (r.writing ≡ false → t.canRead obj ≡ true
+        × buffer m.words address t obj r j ≡ t.bytes (t.inode obj) (t.pos obj + j))
+    × (r.writing ≡ true → t.canWrite obj ≡ true
+        × u.bytes (t.inode obj) (t.pos obj + j) ≡ r.ram pa)
+io_byte {m} {pid} {keys} {a} {f} {h} {s} {b} {g} {k} {t} {initial} {base}
+        stable valid aligned tables counts path running init boot locked io rep
+        r (live, right, fits, mapped) j inside =
+    let (ok, names, trace) = projections tables path in
+    let (good, matching, family, switches, updates) = project_trace valid aligned trace in
+    let active = (unique_execution stable switches running).0 in
+    let (runnable, current, opened) = matching.0 b.current active in
+    let addr = root (m.token b.current) in
+    let obj = t.slot (pid b.current) r.fd in
+    let (short, slots, shared, rest, eof) = progress m.words addr t obj r in
+    let history = join boot updates in
+    let owner = software_access {s = initial.mem} {t = k.mem} {w = m.words}
+        {root = addr} {i = b.current} init (project history) rep (r.va + j)
+        (permission r.writing)
+        (accessible_byte m.words addr r.va r.len (permission r.writing) j mapped grind) in
+    let reserved = pinned {base = base} locked history in
+    let pa = landed m.words addr r j in
+    let outside : span base 12288 pa ≡ false = grind (reserved.2 pa) in
+    (ok, invariant counts names, runnable, current,
+     λ q act same. grind (matching.1 q act), live, ok.1 (pid b.current) r.fd,
+     grind, grind, outside, untouched io pa outside, shared, rest,
+     λ read. (grind, (read_byte m.words addr t obj r read j inside).1),
+     λ write. (grind, (write_byte m.words addr t obj r write j inside).1))
+
+-- Existing open descriptions are never rebound, including those still
+-- referenced in a different process or closed long ago. Slots may change.
+abbrev pub Retains : Files → Files → Type 0
+Retains s t = s.last ≤ t.last × ((h : ℕ) → h ≤ s.last →
+    (t.inode h ≡ s.inode h) × (t.stamp h ≡ s.stamp h)
+    × (t.canRead h ≡ s.canRead h) × (t.canWrite h ≡ s.canWrite h))
+
+pub kernel_preserves : {m : Spaces} {pid : ℕ → ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} →
+    (event : Event m pid a f h b g k) (fork : Bool) (s : Files) → Retains s (evolve event fork s)
+kernel_preserves (schedule a b f h step same) fork s = grind
+kernel_preserves (memory a f h k change keep) fork s = grind
+kernel_preserves (birth a f h p c ctx running current parent free novel active step) fork s = grind
+kernel_preserves (swap a f h p running current live novel active old step) fork s = grind
+kernel_preserves (terminate a f h p code running current nz live old step) fork s = grind
+kernel_preserves (collect a f h p c running current live edge dead) fork s = grind
+
+pub action_preserves : {keys : List ℕ} {w : Words} {root p : ℕ} {s t : Files} →
+    Action keys w root p s t → Retains s t
+action_preserves (existing s key fd flags free nz ok) = grind
+action_preserves (fresh s key fd flags id free ok inside empty nz unused) = grind
+action_preserves (close s fd active) = grind
+action_preserves (alias s old key id inside empty target nz used room) = grind
+action_preserves (remove s key id target nz used room) = grind
+action_preserves (transfer s r permit) = grind
+action_preserves (idle s) = grind
+
+pub lifetime : {m : Spaces} {pid : ℕ → ℕ} {keys : List ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} {s t : Files} →
+    Run m pid keys a f h s b g k t → Retains s t
+lifetime (done a f h s) = grind
+lifetime {s = s} (kernel event fork rest) =
+    let first = kernel_preserves event fork s in
+    let next = lifetime rest in
+    (grind, λ obj bound. grind (first.1 obj bound, next.1 obj))
+lifetime (file running live action rest) =
+    let first = action_preserves action in
+    let next = lifetime rest in
+    (grind, λ obj bound. grind (first.1 obj bound, next.1 obj))
+
+-- A successful final unlink, then ANY execution, including closing,
+-- forking, exec, new opens, and recycling numeric PID or inode slots.
+pub never_rebind : {m : Spaces} {pid : ℕ → ℕ} {keys : List ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} {t : Files} →
+    (s : Files) (key p fd : ℕ) → Valid f s → Live s (s.slot p fd) →
+    (id : ℕ) → s.inode (s.slot p fd) ≡ id → s.dir.entries key ≡ id → s.dir.links id ≡ 1 →
+    Run m pid keys a f h (record s { dir = erase s.dir key id; }) b g k t →
+    Live t (s.slot p fd) → ⊥
+never_rebind {keys = keys} {t = t} s key p fd tables active id inode name last path live =
+    let (ok, names, trace) = projections tables path in
+    let stable = (lifetime path).1 (s.slot p fd) (tables.1 p fd) in
+    rejected {keys = keys} {d = s.dir} t key id (s.slot p fd) name grind last names grind grind live
+
+-- Connect the logical transfer to the allocated data slot, before
+-- a read or after reserving the growth suffix of a write. The concrete
+-- block adapter supplies the mapping of that rank to a relative sector.
+pub data_sector : {limit : ℕ} {start end : Allocation} →
+    Allocated limit start → Changes limit start end →
+    (w : Words) (root p : ℕ) (s : Files) (r : Request) → grant w root s p r →
+    (j : ℕ) → j < amount s (s.slot p r.fd) r →
+    s.size (s.inode (s.slot p r.fd)) ≤ 8467968 →
+    (q : ℕ) →
+    let obj = s.slot p r.fd in
+    let i = (s.pos obj + j) / 512 in
+    end.map (s.inode obj) (rank (leaf i)) ≡ q + 1 →
+    (i < 16539) × (rank (leaf i) + 1 ≡ physical (i + 1)) × (q < limit)
+    × (end.occupied q ≡ true)
+    × ((f k : ℕ) → end.map f k ≡ q + 1 → f ≡ s.inode obj × k ≡ rank (leaf i))
+data_sector valid path w root p s r (live, right, fits, mapped) j bound size q block =
+    let obj = s.slot p r.fd in
+    let i = (s.pos obj + j) / 512 in
+    let owned = unique_block valid path (s.inode obj) (s.inode obj)
+                  (rank (leaf i)) (rank (leaf i)) q block block in
+    (grind, grind, owned.2, owned.3,
+     λ f k same. grind (unique_block valid path f (s.inode obj) k (rank (leaf i)) q same block))

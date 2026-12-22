@@ -1,0 +1,79 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from native.Bool use eqb
+from std.List use List, [], ◌∷◌
+
+abbrev pub Clean : (ℕ → ℕ) → ℕ → Type 0
+Clean bytes len = (i : ℕ) → i < len → (bytes i ≢ 0) × (bytes i ≢ 47)
+
+abbrev pub Legal : (ℕ → ℕ) → ℕ → Type 0
+Legal bytes len =
+    (0 < len) × (len ≤ 27) × Clean bytes len
+    × (len ≡ 1 → bytes 0 ≢ 46) × (len ≡ 2 → bytes 0 ≡ 46 → bytes 1 ≢ 46)
+
+abbrev pub Wanted : (ℕ × Bool) → Bool → Type 0
+Wanted cell vacant = (vacant ≡ true × cell.0 ≡ 0)
+    ⊎ (vacant ≡ false × 0 < cell.0 × cell.1 ≡ true)
+
+abbrev pub Skipped : (ℕ → ℕ × Bool) → Bool → ℕ → Type 0
+Skipped cells vacant end = (i : ℕ) → i < end → Wanted (cells i) vacant → ⊥
+
+-- A finite universe of component names. The encoding is injective for
+-- accepted components. It can include names which are currently absent.
+-- Only regular files are counted. Inode zero represents an empty slot.
+pub record Namespace : Type 0 where
+  pub entries : ℕ → ℕ
+  pub links : ℕ → ℕ
+  pub generation : ℕ → ℕ
+
+abbrev pub member : List ℕ → ℕ → Bool
+member [] key = false
+member (h ∷ tail) key = cond (eqb h key) true (member tail key)
+
+abbrev pub Distinct : List ℕ → Type 0
+Distinct [] = true ≡ true
+Distinct (h ∷ tail) = member tail h ≡ false × Distinct tail
+
+abbrev pub count : List ℕ → (ℕ → ℕ) → ℕ → ℕ
+count [] files i = 0
+count (h ∷ tail) files i = cond (eqb (files h) i) 1 0 + count tail files i
+
+abbrev pub Valid : List ℕ → Namespace → Type 0
+Valid keys d = Distinct keys
+    × ((key : ℕ) → 0 < d.entries key → member keys key ≡ true)
+    × ((i : ℕ) → 0 < i → d.links i ≡ count keys d.entries i)
+
+abbrev pub put : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+put f key value name = cond (eqb name key) value (f name)
+
+-- Committed state after create or link while holding the filesystem lock.
+abbrev pub append : Namespace → ℕ → ℕ → Namespace
+append d key id = record d {
+    entries = put d.entries key id;
+    links = put d.links id (d.links id + 1);
+}
+
+abbrev pub erase : Namespace → ℕ → ℕ → Namespace
+erase d key id = record d {
+    entries = put d.entries key 0;
+    links = put d.links id (d.links id - 1);
+    generation = put d.generation id (cond (eqb (d.links id) 1)
+        (d.generation id + 1) (d.generation id));
+}
+
+pub data Step (keys : List ℕ) : Namespace → Namespace → Type 0 where
+  create : (d : Namespace) (key id : ℕ) → member keys key ≡ true →
+    d.entries key ≡ 0 → 0 < id → d.links id ≡ 0 → Step keys d (append d key id)
+  link : (d : Namespace) (old key id : ℕ) → member keys key ≡ true →
+    d.entries key ≡ 0 → d.entries old ≡ id → 0 < id → 0 < d.links id →
+    d.links id < 0xffffffff → Step keys d (append d key id)
+  unlink : (d : Namespace) (key id : ℕ) → d.entries key ≡ id → 0 < id →
+    0 < d.links id → (d.links id ≡ 1 → d.generation id < 0xffffffffffffffff) →
+    Step keys d (erase d key id)
+  unchanged : (d : Namespace) → Step keys d d
+
+pub data Steps (keys : List ℕ) : Namespace → Namespace → Type 0 where
+  here : (s : Namespace) → Steps keys s s
+  more : {s t u : Namespace} → Step keys s t → Steps keys t u → Steps keys s u

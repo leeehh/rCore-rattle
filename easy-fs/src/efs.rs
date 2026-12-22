@@ -2,7 +2,9 @@ use super::{
     block_cache_sync_all, get_block_cache, Bitmap, BlockDevice, DiskInode, DiskInodeType, Inode,
     SuperBlock,
 };
+use crate::verified::layout;
 use crate::BLOCK_SZ;
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use spin::Mutex;
 ///An easy file system on block
@@ -15,6 +17,7 @@ pub struct EasyFileSystem {
     pub data_bitmap: Bitmap,
     inode_area_start_block: u32,
     data_area_start_block: u32,
+    pub(crate) generations: BTreeMap<u32, u64>,
 }
 
 type DataBlock = [u8; BLOCK_SZ];
@@ -26,20 +29,18 @@ impl EasyFileSystem {
         total_blocks: u32,
         inode_bitmap_blocks: u32,
     ) -> Arc<Mutex<Self>> {
-        // calculate block size of areas & create bitmaps
-        let inode_bitmap = Bitmap::new(1, inode_bitmap_blocks as usize);
-        let inode_num = inode_bitmap.maximum();
-        let inode_area_blocks =
-            ((inode_num * core::mem::size_of::<DiskInode>() + BLOCK_SZ - 1) / BLOCK_SZ) as u32;
+        assert_eq!(core::mem::size_of::<DiskInode>(), 128);
+        let bitmap = inode_bitmap_blocks as u64;
+        assert!(bitmap > 0 && bitmap <= 0x100000 && bitmap * 1025 + 1 < total_blocks as u64);
+        let (nodes, maps, usable) = layout::geometry(total_blocks as u64, bitmap);
+        let inode_area_blocks = nodes as u32;
+        let data_bitmap_blocks = maps as u32;
+        let data_area_blocks = usable as u32;
         let inode_total_blocks = inode_bitmap_blocks + inode_area_blocks;
-        let data_total_blocks = total_blocks - 1 - inode_total_blocks;
-        let data_bitmap_blocks = (data_total_blocks + 4096) / 4097;
-        let data_area_blocks = data_total_blocks - data_bitmap_blocks;
-        let data_bitmap = Bitmap::new(
-            (1 + inode_bitmap_blocks + inode_area_blocks) as usize,
-            data_bitmap_blocks as usize,
-        );
+        let inode_bitmap = Bitmap::new(1, inode_bitmap_blocks as usize * 4096);
+        let data_bitmap = Bitmap::new(1 + inode_total_blocks as usize, usable as usize);
         let mut efs = Self {
+            generations: BTreeMap::new(),
             block_device: Arc::clone(&block_device),
             inode_bitmap,
             data_bitmap,
@@ -88,14 +89,26 @@ impl EasyFileSystem {
             .lock()
             .read(0, |super_block: &SuperBlock| {
                 assert!(super_block.is_valid(), "Error loading EFS!");
+                let bitmap = super_block.inode_bitmap_blocks as u64;
+                let total = super_block.total_blocks as u64;
+                assert!(bitmap > 0 && bitmap <= 0x100000 && bitmap * 1025 + 1 < total);
+                assert_eq!(
+                    layout::geometry(total, bitmap),
+                    (
+                        super_block.inode_area_blocks as u64,
+                        super_block.data_bitmap_blocks as u64,
+                        super_block.data_area_blocks as u64
+                    )
+                );
                 let inode_total_blocks =
                     super_block.inode_bitmap_blocks + super_block.inode_area_blocks;
                 let efs = Self {
+                    generations: BTreeMap::new(),
                     block_device,
-                    inode_bitmap: Bitmap::new(1, super_block.inode_bitmap_blocks as usize),
+                    inode_bitmap: Bitmap::new(1, super_block.inode_bitmap_blocks as usize * 4096),
                     data_bitmap: Bitmap::new(
                         (1 + inode_total_blocks) as usize,
-                        super_block.data_bitmap_blocks as usize,
+                        super_block.data_area_blocks as usize,
                     ),
                     inode_area_start_block: 1 + super_block.inode_bitmap_blocks,
                     data_area_start_block: 1 + inode_total_blocks + super_block.data_bitmap_blocks,
@@ -113,24 +126,32 @@ impl EasyFileSystem {
     }
     /// Get inode by id
     pub fn get_disk_inode_pos(&self, inode_id: u32) -> (u32, usize) {
-        let inode_size = core::mem::size_of::<DiskInode>();
-        let inodes_per_block = (BLOCK_SZ / inode_size) as u32;
-        let block_id = self.inode_area_start_block + inode_id / inodes_per_block;
-        (
-            block_id,
-            (inode_id % inodes_per_block) as usize * inode_size,
-        )
+        assert!((inode_id as usize) < self.inode_bitmap.maximum());
+        let (block, offset) = layout::position(self.inode_area_start_block as u64, inode_id as u64);
+        (block as u32, offset as usize)
     }
     /// Recover an inode ID from its block number and offset.
     pub fn get_disk_inode_id(&self, block_id: u32, block_offset: usize) -> u32 {
-        let inode_size = core::mem::size_of::<DiskInode>();
-        let inodes_per_block = (BLOCK_SZ / inode_size) as u32;
-        (block_id - self.inode_area_start_block) * inodes_per_block
-            + (block_offset / inode_size) as u32
+        assert!((self.inode_area_start_block..self.data_bitmap_start()).contains(&block_id));
+        assert!(block_offset < BLOCK_SZ && block_offset % 128 == 0);
+        layout::identify(
+            self.inode_area_start_block as u64,
+            block_id as u64,
+            block_offset as u64,
+        ) as u32
+    }
+    fn data_bitmap_start(&self) -> u32 {
+        self.inode_area_start_block + (self.inode_bitmap.maximum() / 4) as u32
     }
     /// Get data block by id
     pub fn get_data_block_id(&self, data_block_id: u32) -> u32 {
-        self.data_area_start_block + data_block_id
+        let (ok, sector) = layout::sector(
+            self.data_area_start_block as u64,
+            self.data_bitmap.maximum() as u64,
+            data_block_id as u64,
+        );
+        assert!(ok);
+        sector as u32
     }
     /// Allocate a new inode
     pub fn alloc_inode(&mut self) -> u32 {
@@ -145,10 +166,20 @@ impl EasyFileSystem {
 
     /// Allocate a data block
     pub fn alloc_data(&mut self) -> u32 {
-        self.data_bitmap.alloc(&self.block_device).unwrap() as u32 + self.data_area_start_block
+        self.get_data_block_id(
+            self.data_bitmap
+                .alloc(&self.block_device)
+                .expect("data area full") as u32,
+        )
     }
     /// Deallocate a data block
     pub fn dealloc_data(&mut self, block_id: u32) {
+        let (ok, relative) = layout::relative(
+            self.data_area_start_block as u64,
+            self.data_bitmap.maximum() as u64,
+            block_id as u64,
+        );
+        assert!(ok);
         get_block_cache(block_id as usize, Arc::clone(&self.block_device))
             .lock()
             .modify(0, |data_block: &mut DataBlock| {
@@ -156,9 +187,7 @@ impl EasyFileSystem {
                     *p = 0;
                 })
             });
-        self.data_bitmap.dealloc(
-            &self.block_device,
-            (block_id - self.data_area_start_block) as usize,
-        )
+        self.data_bitmap
+            .dealloc(&self.block_device, relative as usize)
     }
 }

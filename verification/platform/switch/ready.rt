@@ -1,0 +1,47 @@
+//! A two-entry example of the queue adapter. Shared fetch is verified for
+//! arbitrary queue lengths and contents through its Ready contract.
+use crate::hal::sched::Ready;
+
+#[derive(Drop)]
+pub struct Pair {
+    pub ids: [u64; 2],
+    pub strides: [u64; 2],
+    pub prios: [u64; 2],
+    pub count: u64,
+    pub rank: u64,
+    pub selected: u64,
+    pub charged: u64,
+    ghost small: { count ≤ 2 },
+}
+
+impl Ready for Pair {
+    ghost count = { λ q. q.count };
+    ghost ids = { λ q i. specs.switch.entry q.ids i };
+    ghost scores = { λ q i. specs.switch.entry q.strides i };
+    ghost priorities = { λ q i. specs.switch.entry q.prios i };
+    ghost removed = { λ q. q.rank };
+    ghost selected = { λ q. q.selected };
+    ghost charged = { λ q. q.charged };
+
+    #[total]
+    fn len(&self) -> u64 { self.count }
+
+    #[total]
+    fn stride(&self, index: u64) -> u64 { self.strides[index as usize] }
+
+    #[total]
+    fn priority(&self, index: u64) -> u64 { self.prios[index as usize] }
+
+    #[total]
+    fn take(&mut self, index: u64, updated: u64) {
+        self.rank = index;
+        self.selected = self.ids[index as usize];
+        self.charged = updated;
+        if index == 0 && self.count == 2 {
+            self.ids[0] = self.ids[1];
+            self.strides[0] = self.strides[1];
+            self.prios[0] = self.prios[1];
+        }
+        self.count -= 1;
+    }
+}

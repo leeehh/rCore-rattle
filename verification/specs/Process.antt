@@ -1,0 +1,121 @@
+from Rattle.rcore.types use kernel-trap-TrapContext as TrapContext
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false, cond
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌, ◌≢◌, ◌↔◌
+from native.Bool use eqb
+
+abbrev pub forked : TrapContext → ℕ → TrapContext
+forked frame sp = record frame { kernel_sp = sp; a0 = 0; }
+
+abbrev pub Entries : Type 0
+Entries = ℕ → ℕ × Bool
+
+abbrev pub Match : Entries → ℕ → ℕ → Type 0
+Match entries wanted i = (wanted ≡ 0xffffffffffffffff) ⊎ (wanted ≡ (entries i).0)
+
+abbrev pub Zombie : Entries → ℕ → ℕ → Type 0
+Zombie entries wanted i = Match entries wanted i × ((entries i).1 ≡ true)
+
+abbrev pub Skipped : Entries → ℕ → ℕ → Type 0
+Skipped entries wanted stop = (i : ℕ) → i < stop → Zombie entries wanted i → ⊥
+
+abbrev pub Absent : Entries → ℕ → ℕ → Type 0
+Absent entries wanted stop = (i : ℕ) → i < stop → Match entries wanted i → ⊥
+
+-- S4. The scheduler distinguishes Ready/Running. In this projection either
+-- is active (1), distinct from vacant (0) or zombie (2). The two independent
+-- views of the family are the weak parent link and membership in a parent's
+-- strong child list. The ordered scan above supplies the concrete wait slot.
+-- A single logical clock generates fresh creation and image stamps. No ghost
+-- stamp need be stored in a deployed TCB.
+pub record Family : Type 0 where
+  pub clock : ℕ
+  pub mode : ℕ → ℕ
+  pub generation : ℕ → ℕ
+  pub image : ℕ → ℕ
+  pub parent : ℕ → ℕ
+  pub edge : ℕ → ℕ → Bool
+  pub code : ℕ → ℕ
+
+abbrev pub start : Family
+start = record {
+  clock = 0;
+  mode = λ i. cond (eqb i 0) 1 0;
+  generation = λ _. 0;
+  image = λ _. 0;
+  parent = λ _. 0;
+  edge = λ _ _. false;
+  code = λ _. 0;
+}
+
+-- Each occupied PID other than init has a strictly older active parent.
+-- Descending creation stamps rule out parent cycles even after PID reuse.
+abbrev pub Tree : Family → Type 0
+Tree s = (s.mode 0 ≡ 1) × (s.generation 0 ≡ 0) ×
+    ((i : ℕ) → 0 < i → 0 < s.mode i →
+        s.mode (s.parent i) ≡ 1 × s.generation (s.parent i) < s.generation i)
+
+abbrev pub Links : Family → Type 0
+Links s = (p i : ℕ) → (s.edge p i ≡ true) ↔
+    (0 < i × 0 < s.mode i × s.parent i ≡ p)
+
+abbrev pub Stamps : Family → Type 0
+Stamps s = (i : ℕ) → s.generation i ≤ s.image i × s.image i ≤ s.clock
+
+abbrev pub Unique : Family → Type 0
+Unique s = (i j : ℕ) → 0 < s.mode i → 0 < s.mode j →
+    (s.generation i ≡ s.generation j ⊎ s.image i ≡ s.image j) → i ≡ j
+
+abbrev pub Valid : Family → Type 0
+Valid s = Tree s × Links s × Stamps s × Unique s
+
+-- fork and spawn both commit a single initialized child. Neither operation
+-- can inherit a parent's generation or execution image.
+abbrev pub born : Family → ℕ → ℕ → Family
+born s p c = record s {
+  clock = s.clock + 1;
+  mode = λ i. cond (eqb i c) 1 (s.mode i);
+  generation = λ i. cond (eqb i c) (s.clock + 1) (s.generation i);
+  image = λ i. cond (eqb i c) (s.clock + 1) (s.image i);
+  parent = λ i. cond (eqb i c) p (s.parent i);
+  edge = λ j i. cond (eqb i c) (eqb j p) (s.edge j i);
+  code = λ i. cond (eqb i c) 0 (s.code i);
+}
+
+abbrev pub replace : Family → ℕ → Family
+replace s p = record s {
+  clock = s.clock + 1;
+  image = λ i. cond (eqb i p) (s.clock + 1) (s.image i);
+}
+
+-- The entire child list moves to init, including unreaped zombies.
+-- The exiting task itself stays linked to its own parent.
+abbrev pub die : Family → ℕ → ℕ → Family
+die s p status = record s {
+  mode = λ i. cond (eqb i p) 2 (s.mode i);
+  code = λ i. cond (eqb i p) status (s.code i);
+  parent = λ i. cond (s.edge p i) 0 (s.parent i);
+  edge = λ j i. cond (s.edge p i) (eqb j 0) (s.edge j i);
+}
+
+abbrev pub release : Family → ℕ → Family
+release s c = record s {
+  mode = λ i. cond (eqb i c) 0 (s.mode i);
+  edge = λ j i. cond (eqb i c) false (s.edge j i);
+}
+
+-- Failed lookup, unsuccessful wait and scheduling preserve this projection.
+pub data ProcessStep : Family → Family → Type 0 where
+  create : (s : Family) (p c : ℕ) → s.mode p ≡ 1 → s.mode c ≡ 0 →
+    ProcessStep s (born s p c)
+  execute : (s : Family) (p : ℕ) → s.mode p ≡ 1 → ProcessStep s (replace s p)
+  leave : (s : Family) (p status : ℕ) → 0 < p → s.mode p ≡ 1 →
+    ProcessStep s (die s p status)
+  reap : (s : Family) (p c : ℕ) → s.edge p c ≡ true → s.mode c ≡ 2 →
+    ProcessStep s (release s c)
+  unchanged : (s : Family) → ProcessStep s s
+
+pub data ProcessSteps : Family → Family → Type 0 where
+  here : (s : Family) → ProcessSteps s s
+  more : {s t u : Family} → ProcessStep s t → ProcessSteps t u → ProcessSteps s u

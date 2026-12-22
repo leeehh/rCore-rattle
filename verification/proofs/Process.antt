@@ -1,0 +1,215 @@
+from Rattle.rcore.specs.Process use
+    Family, start, Tree, Links, Stamps, Unique, Valid, Entries, Zombie, Match, Skipped, Absent,
+    born, die, replace, release,
+    ProcessStep, create, execute, leave, reap, unchanged,
+    ProcessSteps, here, more
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌+◌
+from std.Bool use true, false, cond
+from std.List use List
+from native.Bool use eqb, ltb
+from Rattle.rcore.specs.Frames use Issued, StackOk, Take, popped, top
+from Rattle.rcore.crate.proofs.Frames use issued_once, legal_head
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌⊎◌, ◌≢◌, ◌↔◌
+
+pub init : Valid start
+init = grind
+
+-- Structural validity is proved after each of the four concrete updates.
+-- In particular reparenting must preserve the inverse parent/child views
+-- even for a child which has already exited.
+pub family_tree : {s t : Family} → Tree s → Links s → Stamps s →
+    ProcessStep s t → Tree t
+family_tree tree links stamps (create s p c parent free) =
+    (grind, grind, λ i nz resident. grind (tree.2 i, stamps p))
+family_tree tree links stamps (execute s p parent) = tree
+family_tree tree links stamps (leave s p status nz running) =
+    (grind, grind, λ i positive resident. grind (tree.2 i, links p i))
+family_tree tree links stamps (reap s p c owned dead) =
+    (grind, grind, λ i positive resident. grind (tree.2 i))
+family_tree tree links stamps (unchanged _) = tree
+
+pub two_views : {s t : Family} → Tree s → Links s → ProcessStep s t → Links t
+two_views tree links (create s p c parent free) j i = grind (links j i)
+two_views tree links (execute s p parent) j i = links j i
+two_views tree links (leave s p status nz running) j i = grind (links j i, links p i)
+two_views tree links (reap s p c owned dead) j i = grind (links j i)
+two_views tree links (unchanged _) j i = links j i
+
+pub clock_bound : {s t : Family} → Stamps s → ProcessStep s t → Stamps t
+clock_bound stamps (create s p c parent free) i = grind (stamps i)
+clock_bound stamps (execute s p parent) i = grind (stamps i)
+clock_bound stamps (leave s p status nz running) i = stamps i
+clock_bound stamps (reap s p c owned dead) i = stamps i
+clock_bound stamps (unchanged _) i = stamps i
+
+pub distinct : {s t : Family} → Unique s → Stamps s → ProcessStep s t → Unique t
+distinct unique stamps (create s p c parent free) i j a b same =
+    grind (unique i j, stamps i, stamps j)
+distinct unique stamps (execute s p parent) i j a b same =
+    grind (unique i j, stamps i, stamps j)
+distinct unique stamps (leave s p status nz running) i j a b same = grind (unique i j)
+distinct unique stamps (reap s p c owned dead) i j a b same = grind (unique i j)
+distinct unique stamps (unchanged _) i j a b same = unique i j a b same
+
+pub preserve : {s t : Family} → Valid s → ProcessStep s t → Valid t
+preserve (tree, links, stamps, unique) step =
+    (family_tree tree links stamps step, two_views tree links step,
+     clock_bound stamps step, distinct unique stamps step)
+
+pub invariant : {s t : Family} → Valid s → ProcessSteps s t → Valid t
+invariant valid (here _) = valid
+invariant valid (more step rest) = invariant (preserve valid step) rest
+
+-- Leaving is a two-stage operation. Each child of the departing parent
+-- is still a member of exactly one family, now rooted at PID zero.
+pub adopted : (s : Family) (p status i : ℕ) → Valid s →
+    0 < p → s.mode p ≡ 1 → s.edge p i ≡ true →
+    ((die s p status).parent i ≡ 0)
+    × ((die s p status).edge 0 i ≡ true)
+    × ((die s p status).mode i ≡ s.mode i)
+    × ((j : ℕ) → (die s p status).edge j i ≡ true → j ≡ 0)
+adopted s p status i (tree, links, _, _) positive active member =
+    grind (links p i, tree.2 i)
+
+pub unique_parent : {s : Family} → Valid s → (p q c : ℕ) →
+    s.edge p c ≡ true → s.edge q c ≡ true → p ≡ q × s.mode p ≡ 1
+unique_parent (tree, links, _, _) p q c first second =
+    grind (links p c, links q c, tree.2 c)
+
+-- A retired image stamp cannot become active again, anywhere. A subsequent
+-- allocation or exec uses a stamp strictly above the previous high watermark.
+abbrev pub Disabled : Family → ℕ → Type 0
+Disabled s old = (old ≤ s.clock) × ((i : ℕ) → s.mode i ≡ 1 → s.image i ≢ old)
+
+pub disable_step : {s t : Family} {old : ℕ} →
+    Disabled s old → ProcessStep s t → Disabled t old
+disable_step h (create s p c parent free) = (grind, λ i live. grind (h.1 i))
+disable_step h (execute s p parent) = (grind, λ i live. grind (h.1 i))
+disable_step h (leave s p status nz active) = (h.0, λ i live. grind (h.1 i))
+disable_step h (reap s p c owned dead) = (h.0, λ i live. grind (h.1 i))
+disable_step h (unchanged _) = h
+
+pub disabled : {s t : Family} {old : ℕ} →
+    Disabled s old → ProcessSteps s t → Disabled t old
+disabled h (here _) = h
+disabled h (more step rest) = disabled (disable_step h step) rest
+
+pub after_exec : {s t : Family} → Valid s → (p : ℕ) → s.mode p ≡ 1 →
+    ProcessSteps (replace s p) t → (i : ℕ) → t.mode i ≡ 1 → t.image i ≢ s.image p
+after_exec {s} (_, _, stamps, unique) p current rest =
+    let h : Disabled (replace s p) (s.image p) =
+        (grind (stamps p), λ i live. grind (unique i p, stamps p)) in
+    (disabled h rest).1
+
+pub after_exit : {s t : Family} → Valid s → (p status : ℕ) → 0 < p → s.mode p ≡ 1 →
+    ProcessSteps (die s p status) t → (i : ℕ) → t.mode i ≡ 1 → t.image i ≢ s.image p
+after_exit {s} (_, _, stamps, unique) p status nz current rest =
+    let h : Disabled (die s p status) (s.image p) =
+        (grind (stamps p), λ i live. grind (unique i p)) in
+    (disabled h rest).1
+
+-- PID recycling does not make a collected *instance* visible a second time.
+-- Generation is constant across exec, unlike the image stamp above.
+abbrev pub Collected : Family → ℕ → Type 0
+Collected s old = (old ≤ s.clock) × ((i : ℕ) → 0 < s.mode i → s.generation i ≢ old)
+
+pub collected_step : {s t : Family} {old : ℕ} →
+    Collected s old → ProcessStep s t → Collected t old
+collected_step h (create s p c parent free) = (grind, λ i held. grind (h.1 i))
+collected_step h (execute s p parent) = (grind, h.1)
+collected_step h (leave s p status nz active) = (h.0, λ i held. grind (h.1 i))
+collected_step h (reap s p c owned dead) = (h.0, λ i held. grind (h.1 i))
+collected_step h (unchanged _) = h
+
+pub collected : {s t : Family} {old : ℕ} →
+    Collected s old → ProcessSteps s t → Collected t old
+collected h (here _) = h
+collected h (more step rest) = collected (collected_step h step) rest
+
+pub once : {s t : Family} → Valid s → (p c : ℕ) →
+    s.edge p c ≡ true → s.mode c ≡ 2 → ProcessSteps (release s c) t →
+    (i : ℕ) → 0 < t.mode i → t.generation i ≢ s.generation c
+once {s} (_, _, stamps, unique) p c linked zombie rest =
+    let h : Collected (release s c) (s.generation c) =
+        (grind (stamps c), λ i held. grind (unique i c)) in
+    (collected h rest).1
+
+-- The deployment bridge relates the child vector observed by wait() to
+-- strong-reference membership, zombie state and the unique ordinal of
+-- every child. The order is the one present at this system call.
+abbrev pub Children : Family → ℕ → Entries → ℕ → Type 0
+Children s p row n =
+    ((i : ℕ) → i < n → (s.edge p (row i).0 ≡ true)
+        × (((row i).1 ≡ true) ↔ (s.mode (row i).0 ≡ 2)))
+  × ((i j : ℕ) → i < n → j < n → (row i).0 ≡ (row j).0 → i ≡ j)
+  × ((c : ℕ) → s.edge p c ≡ true → ((i : ℕ) × (i < n) × ((row i).0 ≡ c)))
+
+-- These are the postconditions of the successful branch of wait().
+-- After successful copyout there is a corresponding legal reap step;
+-- a failed copyout leaves the original snapshot in place.
+pub first_zombie : {s : Family} → Valid s → (p : ℕ) (row : Entries) (n wanted i : ℕ) →
+    Children s p row n → i < n → Zombie row wanted i → Skipped row wanted i →
+    (s.parent (row i).0 ≡ p) × (s.mode p ≡ 1)
+    × ProcessStep s (release s (row i).0)
+    × ((j : ℕ) → j < n → Match row wanted j → s.mode (row j).0 ≡ 2 → i ≤ j)
+first_zombie {s} valid p row n wanted i children bound dead earlier =
+    let (owned, status) = children.0 i bound in
+    (grind (valid.1 p (row i).0), grind (valid.1 p (row i).0, valid.0.2 (row i).0),
+     reap s p (row i).0 owned grind, λ j index match_pid zombie.
+        grind (children.0 j index, earlier j))
+
+-- A retry (-2) excludes every matching Zombie in the parent's tree.
+pub retry : {s : Family} → (p : ℕ) (row : Entries) (n wanted : ℕ) →
+    Children s p row n → Skipped row wanted n →
+    (c : ℕ) → s.edge p c ≡ true → ((wanted ≡ 0xffffffffffffffff) ⊎ (wanted ≡ c)) →
+    s.mode c ≢ 2
+retry p row n wanted children earlier c member target =
+    let (i, index, found) = children.2 c member in grind (children.0 i index, earlier i)
+
+pub absent : {s : Family} → (p : ℕ) (row : Entries) (n wanted : ℕ) →
+    Children s p row n → Absent row wanted n →
+    (c : ℕ) → s.edge p c ≡ true → ((wanted ≡ 0xffffffffffffffff) ⊎ (wanted ≡ c)) → ⊥
+absent p row n wanted children none c member target =
+    let (i, index, found) = children.2 c member in none i index grind
+
+-- A concrete path through all four constructors, followed by immediate
+-- reuse of the numeric PID. Neither image of the first child survives.
+pub reuse : (s : Family) (p c status : ℕ) → Valid s → s.mode p ≡ 1 → s.mode c ≡ 0 →
+    let a = born s p c in
+    let b = replace a c in
+    let d = die b c status in
+    let r = release d c in
+    let t = born r p c in
+    ProcessSteps s t × Valid t × (d.code c ≡ status) × (t.parent c ≡ p) ×
+    (t.generation c ≢ a.generation c) × (t.image c ≢ a.image c) × (t.image c ≢ b.image c)
+reuse s p c status valid active free =
+    let a = born s p c in
+    let b = replace a c in
+    let d = die b c status in
+    let r = release d c in
+    let t = born r p c in
+    let one = create s p c active free in
+    let two = execute a c grind in
+    let three = leave b c status (grind (valid.0.0)) grind in
+    let four = reap d p c grind grind in
+    let five = create r p c grind grind in
+    let again = more five (here t) in
+    let path = more one (more two (more three (more four again))) in
+    (path, invariant valid path, grind, grind, grind, grind, grind)
+
+-- The PID and stack-ID allocators have the same LIFO discipline as the
+-- frame allocator. Instantiate that inductive proof independently for
+-- each namespace with lower bound zero and MAX as the stack sentinel.
+pub id_once : (cursor : ℕ) (stack : List ℕ) (id next : ℕ) →
+    StackOk 0 cursor stack → cursor < 0xffffffffffffffff →
+    let head = top 0xffffffffffffffff stack in
+    id ≡ cond (ltb head 0xffffffffffffffff) head cursor →
+    next ≡ cond (eqb head 0xffffffffffffffff) (cursor + 1) cursor →
+    StackOk 0 next (popped stack) × Issued 0 next (popped stack) id ×
+    ((q : ℕ) → Issued 0 cursor stack q → q ≢ id × Issued 0 next (popped stack) q)
+id_once cursor stack id next ok fits choice advance =
+    let bound = legal_head {limit = 0xffffffffffffffff} stack ok grind in
+    let take : Take cursor 0xffffffffffffffff stack id next = grind in
+    let (legal, _, held, others) = issued_once stack ok grind take grind in
+    (legal, held, others)

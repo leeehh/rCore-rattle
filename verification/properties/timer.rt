@@ -1,0 +1,23 @@
+use crate::kernel::timer;
+use crate::platform::timer::{Timer, eligible};
+
+// Firmware can leave STIP set while STIE is disabled. Reprogramming clears
+// the old request. The next deadline can pass inside the supervisor.
+#[total]
+pub fn deferred(start: u64, span: u64)
+    requires { 0 < span × start + span < 2 ^ 64 }
+{
+    let mut t = Timer::new(start, span, true);
+    let masked = eligible(&t, false, 0);
+    prove! { masked ≡ false };
+    timer::init(&mut t);
+    prove! { t.pending ≡ false × t.deadline ≡ start + span };
+    t.advance(span - 1);
+    prove! { t.pending ≡ false };
+    t.advance(1);
+    let in_kernel = eligible(&t, true, 0);
+    let in_user = eligible(&t, false, 0);
+    prove! { in_kernel ≡ false × in_user ≡ true };
+    timer::program(&mut t);
+    prove! { t.pending ≡ false };
+}

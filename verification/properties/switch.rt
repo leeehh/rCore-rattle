@@ -1,0 +1,94 @@
+//! Switching through idle and checked entry and return.
+use crate::kernel::trap::{dispatch, TrapContext};
+use crate::platform::switch::cpu::Cpu;
+use crate::platform::switch::trap;
+
+// The hardware event overwrites sepc before the save. A misclassified
+// access fault must never be mistaken for a timer or advance the user PC.
+#[total]
+pub fn delivered(
+    cpu: &mut Cpu, frame: &mut TrapContext, cause: u64, tval: u64,
+) -> u8
+    requires user { cpu.old.supervisor ≡ false × cpu.old.synced ≡ true }
+    requires bridge { cpu.old.stvec ≡ 0xffff_ffff_ffff_f000 × cpu.old.sscratch ≡ 0xffff_ffff_ffff_e000 }
+    requires pc { cause ≡ 8 → cpu.old.pc + 4 < 2 ^ 64 }
+    ensures kernel {
+        cpu.new.supervisor ≡ true × cpu.new.synced ≡ true
+        × cpu.new.satp ≡ frame.old.kernel_satp × cpu.new.sp ≡ frame.old.kernel_sp
+        × cpu.new.pc ≡ bit_and frame.old.trap_handler 0xffff_ffff_ffff_fffe
+    }
+    ensures immutable {
+        frame.new.kernel_satp ≡ frame.old.kernel_satp × frame.new.kernel_sp ≡ frame.old.kernel_sp
+        × frame.new.trap_handler ≡ frame.old.trap_handler
+    }
+    ensures saved { frame.new.sp ≡ cpu.old.sp × frame.new.a0 ≡ cpu.old.a0 × frame.new.a7 ≡ cpu.old.a7 }
+    ensures ecall { cause ≡ 8 → frame.new.sepc ≡ cpu.old.pc + 4 }
+    ensures other { (cause ≡ 8 → ⊥) → frame.new.sepc ≡ cpu.old.pc }
+    ensures choice { result ≡ specs.hart.action cause }
+{
+    trap::enter(cpu, cause, tval);
+    trap::save(cpu, frame);
+    dispatch(frame, cpu.scause)
+}
+
+use crate::hal::walk::PhysMem;
+use crate::kernel::trap::{metadata, return_mappings};
+
+// A failed handoff check stops before stvec is changed. A successful
+// return must restore registers through the TCB's private physical page.
+#[total]
+pub fn checked_restore<P: PhysMem>(
+    cpu: &mut Cpu, mem: &P, frame: &TrapContext, id: u64, user: u64,
+    page: u64, bridge: u64, handler: u64,
+) -> bool
+    requires current { cpu.old.supervisor ≡ true × id < 3947580 }
+    requires user { bit_and frame.now.sstatus 0x100 ≡ 0 }
+    ensures keep { result ≡ false → cpu.new ≡ cpu.old }
+    ensures roots {
+        result ≡ true → specs.switch.Gate (P-PhysMem.words mem.now) user cpu.old.satp page bridge
+    }
+    ensures kernel {
+        result ≡ true → frame.now.kernel_satp ≡ cpu.old.satp × frame.now.trap_handler ≡ handler
+                     × frame.now.kernel_sp + id * 69632 ≡ 0xffff_ffff_ffff_f000
+    }
+    ensures resumed { result ≡ true → specs.hart.Restored cpu.old frame.now user cpu.new }
+{
+    if !return_mappings(mem, user, cpu.satp, page, bridge)
+        || !metadata(frame, id, cpu.satp, handler) {
+        return false;
+    }
+    trap::restore(cpu, frame, user);
+    true
+}
+
+use crate::platform::switch::{Context, transfer};
+use crate::platform::switch::ready::Pair;
+use crate::kernel::task::fetch;
+
+// Even a self-yield visits idle, then restores its just-saved continuation.
+// Both assembly calls preserve the active kernel root.
+#[total]
+pub fn self_yield(cpu: &mut Cpu, slot: &mut Context, idle: &mut Context)
+    requires kernel { cpu.old.supervisor ≡ true }
+    ensures saved { specs.hart.Live cpu.old slot.new }
+    ensures resumed { cpu.new.sp ≡ cpu.old.sp × cpu.new.ra ≡ cpu.old.ra }
+    ensures idle_saved { idle.new.sp ≡ idle.old.sp × idle.new.ra ≡ idle.old.ra }
+    ensures root { cpu.new.satp ≡ cpu.old.satp × cpu.new.synced ≡ cpu.old.synced }
+{
+    transfer(cpu, slot, idle);
+    transfer(cpu, idle, slot);
+}
+
+#[total]
+pub fn tie_and_empty() {
+    let mut q = Pair {
+        ids: [100, 4], strides: [8, 8], prios: [16, 65537],
+        count: 2, rank: 0, selected: 0, charged: 0,
+    };
+    let first = fetch(&mut q);
+    prove! { first ≡ true × q.selected ≡ 100 × q.charged ≡ 4104 };
+    let second = fetch(&mut q);
+    prove! { second ≡ true × q.selected ≡ 4 × q.charged ≡ 8 };
+    let last = fetch(&mut q);
+    prove! { last ≡ false × q.count ≡ 0 };
+}

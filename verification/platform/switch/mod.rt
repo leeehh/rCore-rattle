@@ -1,0 +1,90 @@
+//! The RV64 kernel continuation at a call to __switch.
+//! Its 14 words are distinct from the 37-word user trap frame.
+pub use crate::kernel::context::TaskContext as Context;
+use crate::kernel::context;
+use crate::kernel::trap::TrapContext;
+pub mod cpu;
+pub mod csr;
+pub mod ready;
+pub mod trap;
+use self::cpu::Cpu;
+
+#[total]
+pub fn capture(cpu: &Cpu) -> Context
+    ensures saved { specs.hart.Live cpu.now result }
+{
+    Context {
+        ra: cpu.ra, sp: cpu.sp,
+        s: [
+            cpu.s0, cpu.s1,
+            cpu.x18_x31[0], cpu.x18_x31[1], cpu.x18_x31[2], cpu.x18_x31[3],
+            cpu.x18_x31[4], cpu.x18_x31[5], cpu.x18_x31[6], cpu.x18_x31[7],
+            cpu.x18_x31[8], cpu.x18_x31[9],
+        ],
+    }
+}
+
+// The first task's continuation is trap_return. Later continuations resume
+// kernel code, which may have a pending write-back into its own trap frame.
+#[total]
+pub fn resume(cpu: &mut Cpu, ctx: &Context)
+    requires kernel { cpu.old.supervisor ≡ true }
+    ensures resumed { specs.hart.Resumed cpu.old ctx.now cpu.new }
+{
+    cpu.ra = ctx.ra;
+    cpu.s0 = ctx.s[0];
+    cpu.s1 = ctx.s[1];
+    cpu.x18_x31 = [
+        ctx.s[2], ctx.s[3], ctx.s[4], ctx.s[5], ctx.s[6],
+        ctx.s[7], ctx.s[8], ctx.s[9], ctx.s[10], ctx.s[11],
+        cpu.x18_x31[10], cpu.x18_x31[11], cpu.x18_x31[12], cpu.x18_x31[13],
+    ];
+    cpu.sp = ctx.sp;
+    cpu.pc = cpu.ra & !1;
+}
+
+// The first idle-to-process switch uses a fresh initial continuation.
+#[total]
+pub fn start(
+    id: u64, entry: u64, user_sp: u64, user_token: u64,
+    kernel_token: u64, status: u64, trap_handler: u64, trap_return: u64,
+) -> Cpu
+    requires index { id < 3947580 }
+    requires targets { bit_and trap_handler 1 ≡ 0 × bit_and trap_return 1 ≡ 0 }
+    ensures user { result.supervisor ≡ false × result.satp ≡ user_token × result.synced ≡ true × result.fetched ≡ true }
+    ensures bridge { result.stvec ≡ 0xffff_ffff_ffff_f000 × result.sscratch ≡ 0xffff_ffff_ffff_e000 }
+    ensures pc { result.pc ≡ entry × result.sepc ≡ result.pc × result.sp ≡ user_sp }
+    ensures args { result.a0 ≡ 0 × result.a1 ≡ 0 × result.a2 ≡ 0 × result.a7 ≡ 0 }
+    ensures packed { result.sstatus ≡ specs.hart.on_return (bit_and status 0xffff_ffff_ffff_feff) }
+{
+    let top = context::stack_top(id);
+    let frame = TrapContext::initial(
+        entry, user_sp, status, kernel_token, top, trap_handler,
+    );
+    let ctx = context::initial(top, trap_return);
+    prove! { specs.hart.Owns 0xffff_ffff_ffff_f000 id ctx };
+    let mut cpu = Cpu {
+        supervisor: true, pc: 0, sstatus: status, stvec: 0,
+        satp: kernel_token, synced: true, fetched: false,
+        sepc: 0, scause: 0, stval: 0, sscratch: 0,
+        ra: 0, sp: 0, gp: 0, tp: 0, t0: 0, t1: 0, t2: 0, s0: 0, s1: 0,
+        a0: 0, a1: 0, a2: 0, a3: 0, a4_a6: [0; 3], a7: 0, x18_x31: [0; 14],
+    };
+    resume(&mut cpu, &ctx);
+    prove! { cpu.pc ≡ trap_return × cpu.sp ≡ frame.kernel_sp × cpu.satp ≡ frame.kernel_satp };
+    trap::restore(&mut cpu, &frame, user_token);
+    cpu
+}
+
+// The two assembly calls use disjoint TaskContext pointers. At suspension
+// the destination is the TCB, at exit a disposable local. At dispatch
+// the destination is idle_task_cx. No continuation writes a user trap frame.
+#[total]
+pub fn transfer(cpu: &mut Cpu, destination: &mut Context, source: &Context)
+    requires kernel { cpu.old.supervisor ≡ true }
+    ensures store { specs.hart.Live cpu.old destination.new }
+    ensures load { specs.hart.Resumed cpu.old source.now cpu.new }
+{
+    *destination = capture(cpu);
+    resume(cpu, source);
+}
