@@ -152,8 +152,10 @@ pub fn trap_return() -> ! {
     }
 }
 
+// __alltraps_k reserves only 34 words and leaves x0, sp and tp unsaved.
+// The incoming a0 is a raw stack address, not a complete user TrapContext.
 #[unsafe(no_mangle)]
-pub fn trap_from_kernel(_trap_cx: &TrapContext) {
+pub extern "C" fn trap_from_kernel(_frame: *const usize) {
     let scause = scause::read();
     let stval = stval::read();
     let trap: Trap<Interrupt, Exception> = match scause.cause().try_into() {
