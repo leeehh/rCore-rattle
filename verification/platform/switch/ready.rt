@@ -1,0 +1,26 @@
+//! Finite FIFO used by boot and by the two-thread dispatch property.
+use crate::hal::sched::Ready;
+#[derive(Drop)]
+pub struct Pair {
+    pub ids: [u64; 2],
+    pub count: u64,
+    pub selected: u64,
+    ghost small: { count ≤ 2 },
+}
+
+impl Ready for Pair {
+    ghost count = { λ q. q.count };
+    ghost ids = { λ q i. specs.switch.entry q.ids i };
+    ghost selected = { λ q. q.selected };
+
+    #[total]
+    fn len(&self) -> u64 { self.count }
+    #[total]
+    fn take(&mut self, index: u64) {
+        self.selected = self.ids[index as usize];
+        if index == 0 && self.count == 2 {
+            self.ids[0] = self.ids[1];
+        }
+        self.count -= 1;
+    }
+}

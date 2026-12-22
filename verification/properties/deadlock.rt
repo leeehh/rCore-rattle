@@ -1,0 +1,28 @@
+//! Exercise a stalled pair and a pair where finishing row 1 frees row 0.
+use crate::kernel::deadlock;
+use crate::platform::deadlock::Pair;
+
+#[total]
+pub fn pair(spare: u64, enabled: bool) -> (bool, u64)
+    requires room { spare + 1 < 2 ^ 64 }
+    ensures admitted { (result.0 ≡ true) ↔ (enabled ≡ false ⊎ 0 < spare) }
+    ensures pending { result.1 ≡ cond result.0 1 0 }
+{
+    let mut board = Pair { x: 0, y: spare, first: false, second: false };
+    deadlock::admit(&mut board, enabled, 1, 1)
+}
+
+/// Compare both process-local detectors before enabling either of them.
+#[total]
+pub fn enable(value: u64, m: &mut Pair, s: &mut Pair, mutex: &mut bool, sem: &mut bool) -> u64
+    ensures enable {
+        (result ≡ 0) ↔ (value ≡ 0 ⊎
+            (value ≡ 1
+             × specs.deadlock.Sequence (specs.deadlock.pair m.old.x m.old.y m.old.first m.old.second)
+             × specs.deadlock.Sequence (specs.deadlock.pair s.old.x s.old.y s.old.first s.old.second)))
+    }
+    ensures commit { result ≡ 0 → mutex.new ≡ eqb value 1 × sem.new ≡ eqb value 1 }
+    ensures atomic { result ≢ 0 → mutex.new ≡ mutex.old × sem.new ≡ sem.old }
+{
+    deadlock::enable(value, m, s, mutex, sem)
+}

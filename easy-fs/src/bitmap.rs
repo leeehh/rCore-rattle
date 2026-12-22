@@ -1,73 +1,83 @@
-//! Disk layout & data structure layer: about bitmaps
-//!
-//! There are two different types of [`Bitmap`] in the easy-fs layout that manage inodes and blocks, respectively. Each bitmap consists of several blocks, each of which is 512 bytes, or 4096 bits. Each bit represents the allocation status of an inode/data block, 0 means unallocated, and 1 means allocated. What the bitmap does is allocate and de-allocate inodes/data blocks via bit-based allocation (looking for a bit of 0 and setting it to 1) and de-allocation (clearing the bit).
-use super::{get_block_cache, BlockDevice, BLOCK_SZ};
+use super::{get_block_cache, BlockDevice};
+use crate::verified::bitmap::{self, Bits};
 use alloc::sync::Arc;
-/// A bitmap block
-type BitmapBlock = [u64; 64];
-/// Number of bits in a block
-const BLOCK_BITS: usize = BLOCK_SZ * 8;
-/// bitmap struct for disk block management
-pub struct Bitmap {
-    start_block_id: usize,
-    blocks: usize,
-}
+use core::cell::Cell;
 
-/// Decompose bits into (block_pos, bits64_pos, inner_pos)
-fn decomposition(mut bit: usize) -> (usize, usize, usize) {
-    let block_pos = bit / BLOCK_BITS;
-    bit %= BLOCK_BITS;
-    (block_pos, bit / 64, bit % 64)
+type BitmapBlock = [u64; 64];
+
+/// Header padding bits have no corresponding data sector.
+pub struct Bitmap {
+    start: usize,
+    capacity: usize,
 }
 
 impl Bitmap {
-    /// Create new bitmap blocks
-    pub fn new(start_block_id: usize, blocks: usize) -> Self {
-        Self {
-            start_block_id,
-            blocks,
+    pub fn new(start: usize, capacity: usize) -> Self {
+        Self { start, capacity }
+    }
+
+    fn port<'a>(&'a self, device: &'a Arc<dyn BlockDevice>) -> DiskBits<'a> {
+        DiskBits {
+            map: self,
+            device,
+            last: Cell::new(None),
         }
     }
-    /// Allocate a block according to the bitmap info
-    pub fn alloc(&self, block_device: &Arc<dyn BlockDevice>) -> Option<usize> {
-        for block_id in 0..self.blocks {
-            let pos = get_block_cache(
-                block_id + self.start_block_id as usize,
-                Arc::clone(block_device),
-            )
-            .lock()
-            .modify(0, |bitmap_block: &mut BitmapBlock| {
-                if let Some((bits64_pos, inner_pos)) = bitmap_block
-                    .iter()
-                    .enumerate()
-                    .find(|(_, bits64)| **bits64 != u64::MAX)
-                    .map(|(bits64_pos, bits64)| (bits64_pos, bits64.trailing_ones() as usize))
-                {
-                    // modify cache
-                    bitmap_block[bits64_pos] |= 1u64 << inner_pos;
-                    Some(block_id * BLOCK_BITS + bits64_pos * 64 + inner_pos as usize)
-                } else {
-                    None
-                }
-            });
-            if pos.is_some() {
-                return pos;
-            }
-        }
-        None
+
+    pub fn alloc(&self, device: &Arc<dyn BlockDevice>) -> Option<usize> {
+        let result = bitmap::allocate(&mut self.port(device), self.capacity as u64) as usize;
+        (result < self.capacity).then_some(result)
     }
-    /// Deallocate a block according to the bitmap info
-    pub fn dealloc(&self, block_device: &Arc<dyn BlockDevice>, bit: usize) {
-        let (block_pos, bits64_pos, inner_pos) = decomposition(bit);
-        get_block_cache(block_pos + self.start_block_id, Arc::clone(block_device))
-            .lock()
-            .modify(0, |bitmap_block: &mut BitmapBlock| {
-                assert!(bitmap_block[bits64_pos] & (1u64 << inner_pos) > 0);
-                bitmap_block[bits64_pos] -= 1u64 << inner_pos;
-            });
+
+    pub fn dealloc(&self, device: &Arc<dyn BlockDevice>, bit: usize) {
+        assert!(bitmap::release(
+            &mut self.port(device),
+            self.capacity as u64,
+            bit as u64
+        ));
     }
-    /// bitmap max size in bits(the max number of blocks according to the bitmap size)
+
     pub fn maximum(&self) -> usize {
-        self.blocks * BLOCK_BITS
+        self.capacity
+    }
+}
+
+/// Callers hold the filesystem lock throughout one search and update.
+/// A single read supplies 64 consecutive probes. No snapshot crosses operations.
+struct DiskBits<'a> {
+    map: &'a Bitmap,
+    device: &'a Arc<dyn BlockDevice>,
+    last: Cell<Option<(u64, u64)>>,
+}
+
+impl Bits for DiskBits<'_> {
+    fn test(&self, bit: u64) -> bool {
+        let (block, word, shift) = bitmap::split(bit);
+        let key = bit / 64;
+        let bits = match self.last.get() {
+            Some((id, value)) if key == id => value,
+            _ => {
+                let value =
+                    get_block_cache(self.map.start + block as usize, Arc::clone(self.device))
+                        .lock()
+                        .read(0, |b: &BitmapBlock| b[word as usize]);
+                self.last.set(Some((key, value)));
+                value
+            }
+        };
+        bits & (1u64 << shift) != 0
+    }
+
+    fn store(&mut self, bit: u64, value: bool) {
+        let (block, word, shift) = bitmap::split(bit);
+        get_block_cache(self.map.start + block as usize, Arc::clone(self.device))
+            .lock()
+            .modify(0, |b: &mut BitmapBlock| {
+                let mask = 1u64 << shift;
+                let target = &mut b[word as usize];
+                assert_ne!(*target & mask != 0, value);
+                *target ^= mask;
+            });
+        self.last.set(None);
     }
 }

@@ -1,0 +1,74 @@
+-- The deployment index is keyed by PID and stores weak TCB pointers.
+-- Its abstraction records existence and the generation of the TCB. Image
+-- replacement changes the address space, never the identity of its owner.
+from Rattle.rcore.specs.Process use Family, start, Valid, Stamps, born, die, release,
+    ProcessStep, create, execute, leave, reap, unchanged, ProcessSteps, here, more
+from Rattle.rcore.specs.Switch use Spaces, State, Live
+from Rattle.rcore.specs.Vm use Pool
+from Rattle.rcore.specs.Files use Files, Valid as FileValid
+from Rattle.rcore.crate.proofs.System use Aligned, project_trace
+from Rattle.rcore.crate.proofs.IoSystem use Run, projections
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false, cond
+from std.List use List
+from native.Bool use eqb
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
+
+abbrev pub Index : Type 0
+Index = ℕ → Bool × ℕ
+
+abbrev pub Exact : Family → Index → Type 0
+Exact f r = (p : ℕ) → (r p).0 ≡ eqb (f.mode p) 1 ×
+    ((r p).0 ≡ true → (r p).1 ≡ f.generation p)
+
+pub init : Exact start (λ p. (eqb p 0, 0))
+init p = grind
+
+abbrev pub advance : {f g : Family} → ProcessStep f g → Index → Index
+advance (create f p c live free) r i = cond (eqb i c) (true, f.clock + 1) (r i)
+advance (execute f p live) r i = r i
+advance (leave f p code nz live) r i = cond (eqb i p) (false, 0) (r i)
+advance (reap f p c edge dead) r i = r i
+advance (unchanged f) r i = r i
+
+pub registered : {f g : Family} {r : Index} →
+    Exact f r → (step : ProcessStep f g) → Exact g (advance step r)
+registered ok (create f p c live free) i = grind (ok i)
+registered ok (execute f p live) i = ok i
+registered ok (leave f p code nz live) i = grind (ok i)
+registered ok (reap f p c edge dead) i = grind (ok i)
+registered ok (unchanged f) i = ok i
+
+pub follow : {f g : Family} → ProcessSteps f g → Index → Index
+follow (here f) r = r
+follow (more step rest) r = follow rest (advance step r)
+
+pub still_exact : {f g : Family} {r : Index} →
+    Exact f r → (steps : ProcessSteps f g) → Exact g (follow steps r)
+unfolding follow
+still_exact ok (here f) = ok
+still_exact ok (more step rest) = still_exact (registered ok step) rest
+
+-- Reusing the numeric slot after wait cannot revive the retired recipient.
+pub fresh : (f : Family) (p c : ℕ) → Stamps f →
+    (born f p c).generation c ≢ f.generation c
+fresh f p c clock = grind (clock c)
+
+-- On the same trace used by file I/O, a successful lookup designates a
+-- live scheduler slot with this PID, not a zombie or another generation.
+pub recipient : {m : Spaces} {pid : ℕ → ℕ} {keys : List ℕ}
+    {a b : State} {f g : Family} {h k : Pool} {s t : Files} {r : Index} →
+    (valid : Valid f) (agree : Aligned m pid a f h) (files : FileValid f s) →
+    Exact f r → (path : Run m pid keys a f h s b g k t) →
+    let events = (projections files path).2
+    in let steps = (project_trace valid agree events).2
+    in let out = follow steps r
+    in (p : ℕ) → (out p).0 ≡ true →
+        g.mode p ≡ 1 × (out p).1 ≡ g.generation p × Live b (g.image p) × pid (g.image p) ≡ p
+recipient valid agree files ok path p hit =
+    let trace = (projections files path).2 in
+    let result = project_trace valid agree trace in
+    let lookup = still_exact ok result.2 p in
+    let (live, who) = result.1.1 p grind in
+    (grind, lookup.1 hit, live, who)

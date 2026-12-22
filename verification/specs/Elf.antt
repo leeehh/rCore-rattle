@@ -1,0 +1,8 @@
+from Prim.Native.Nat use ℕ
+from native.Bool use ltb
+from std.Bool use cond
+
+-- Pointwise semantics of one partially populated ELF data page.
+abbrev pub loaded : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+loaded cursor size watch file old =
+    cond (ltb watch cursor) (cond (ltb watch size) file 0) old

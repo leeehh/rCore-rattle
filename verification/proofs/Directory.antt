@@ -1,0 +1,84 @@
+from Rattle.rcore.specs.Directory use Namespace, member, Distinct, count, Valid, put,
+    append, erase, Step, create, link, unlink, unchanged, Steps, here, more
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+from native.Bool use eqb
+from std.Bool use true, false, cond, ◌&&◌
+from std.Logic use ◌≢◌
+
+-- Change one directory key. Every other key contributes equally to both
+-- counts. A key in the finite domain contributes exactly once.
+pub cardinality : (keys : List ℕ) → Distinct keys →
+    (names : ℕ → ℕ) → (key id i : ℕ) →
+    count keys (put names key id) i + cond (member keys key && eqb (names key) i) 1 0
+      ≡ count keys names i + cond (member keys key && eqb id i) 1 0
+cardinality [] unique names key id i = grind
+cardinality (h ∷ tail) (fresh, unique) names key id i =
+    grind (cardinality tail unique names key id i)
+
+pub added : {keys : List ℕ} {d : Namespace} {key id : ℕ} → Valid keys d →
+    member keys key ≡ true → d.entries key ≡ 0 → 0 < id → Valid keys (append d key id)
+added {keys} {d} {key} {id} (unique, domain, counts) inside free positive =
+    (unique, λ name used. grind (domain name),
+     λ i nz. grind (counts i nz, cardinality keys unique d.entries key id i))
+
+pub preserve : {keys : List ℕ} {s t : Namespace} → Valid keys s → Step keys s t → Valid keys t
+preserve ok (create s key id inside free nz unused) = added {d = s} {key = key} {id = id} ok inside free nz
+preserve ok (link s old key id inside free source nz bound room) = added {d = s} {key = key} {id = id} ok inside free nz
+preserve {keys} (unique, domain, counts) (unlink s key id source nz bound room) =
+    (unique, λ name used. grind (domain name),
+     λ i positive. grind (counts i positive, domain key, cardinality keys unique s.entries key 0 i))
+preserve ok (unchanged s) = ok
+
+pub invariant : {keys : List ℕ} {s t : Namespace} → Valid keys s → Steps keys s t → Valid keys t
+invariant ok (here _) = ok
+invariant ok (more step rest) = invariant (preserve ok step) rest
+
+pub monotone : {keys : List ℕ} {s t : Namespace} → Step keys s t →
+    (id : ℕ) → s.generation id ≤ t.generation id
+monotone (create s key id inside free nz unused) i = grind
+monotone (link s old key id inside free source nz bound room) i = grind
+monotone (unlink s key id source nz bound room) i = grind
+monotone (unchanged _) i = grind
+
+pub generations : {keys : List ℕ} {s t : Namespace} → Steps keys s t →
+    (id : ℕ) → s.generation id ≤ t.generation id
+generations (here _) i = grind
+generations (more step rest) i = grind (monotone step i, generations rest i)
+
+-- A descriptor open before final unlink must fail the live comparison
+-- forever in this mount, even after the numeric inode ID is reused.
+pub stale : {keys : List ℕ} {s t : Namespace} (key id : ℕ) →
+    s.entries key ≡ id → 0 < id → s.links id ≡ 1 →
+    Steps keys (erase s key id) t → t.generation id ≢ s.generation id
+stale key id found nz last path = grind (generations path id)
+
+-- The numeric count is nonzero whenever any name denotes the inode.
+pub positive : (keys : List ℕ) (files : ℕ → ℕ) (key : ℕ) →
+    member keys key ≡ true → 0 < count keys files (files key)
+positive [] files key found = grind
+positive (h ∷ tail) files key found = grind (positive tail files key)
+
+pub named : {keys : List ℕ} {s : Namespace} → Valid keys s →
+    (key : ℕ) → 0 < s.entries key → 0 < s.links (s.entries key)
+named {keys} {s} (_, domain, counts) key nz =
+    grind (positive keys s.entries key (domain key nz), counts (s.entries key) nz)
+
+-- A final unlink frees exactly one identity. No name in the directory
+-- can still refer to this numeric slot at the instant it becomes free.
+pub no_dangling : {keys : List ℕ} {s : Namespace} → Valid keys s →
+    (key id : ℕ) → s.entries key ≡ id → 0 < id → s.links id ≡ 1 →
+    s.generation id < 0xffffffffffffffff →
+    (other : ℕ) → (erase s key id).entries other ≢ id
+no_dangling {keys} {s} ok key id found nz last room other =
+    let step : Step keys s (erase s key id) = unlink s key id found nz grind grind in
+    let valid = preserve ok step in
+    grind (named {keys = keys} {s = erase s key id} valid other)
+
+pub alias_survives : (s : Namespace) (key id other : ℕ) →
+    1 < s.links id → s.entries key ≡ id → s.entries other ≡ id → key ≢ other →
+    ((erase s key id).entries other ≡ id)
+    × ((erase s key id).links id + 1 ≡ s.links id)
+    × ((erase s key id).generation id ≡ s.generation id)
+alias_survives s key id other many found alias different = grind

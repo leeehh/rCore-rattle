@@ -1,0 +1,59 @@
+from std.Bool use Bool
+from std.Logic use ◌⊎◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from std.Bool use cond, true
+from std.Path use ◌≡◌
+from Rattle.rcore.specs.Walk use Words, translate, span, Readable
+
+abbrev pub octet : ℕ → ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ
+octet first n second i ram =
+    let pa = cond (ltb i n) (first + i) (second + (i - n))
+    in ram pa
+
+abbrev pub half : ℕ → ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ
+half first n second i ram =
+    let get = λ (k : ℕ). octet first n second k ram
+    in get i + get (i + 1) * 256 + get (i + 2) * 65536 + get (i + 3) * 16777216
+
+abbrev pub word : Words → ℕ → ℕ → (ℕ → ℕ) → ℕ
+word tree root addr ram =
+    let first = (translate tree root addr 2).1
+    in let n = span addr 8
+    in let second = cond (ltb n 8) (translate tree root (addr + n) 2).1 0
+    in half first n second 0 ram + half first n second 4 ram * 4294967296
+
+abbrev pub source : Words → ℕ → ℕ → (ℕ → ℕ) → Bool × ℕ
+source tree root addr ram =
+    let pa = translate tree root addr 2
+    in (pa.0, ram pa.1)
+
+abbrev pub Copied : Words → ℕ → ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ → ℕ → Type 0
+Copied tree root src dst n ram out before after =
+    (dst ≤ out → out < dst + n → source tree root (src + (out - dst)) ram ≡ (true, after))
+    × ((out < dst ⊎ dst + n ≤ out) → after ≡ before)
+
+-- No initial heap bytes are consumed. The vector occupies the very top
+-- of the stack, with strings and at most seven padding bytes below it.
+abbrev pub Layout : ℕ → ℕ → ℕ → ℕ → Type 0
+Layout top argc argv sp = (8192 ≤ top) × (top % 4096 ≡ 0) × (argc < 1024)
+    × (argv + 8 * (argc + 1) ≡ top) × (argv % 8 ≡ 0)
+    × (top - 8192 ≤ sp) × (sp ≤ argv) × (sp % 8 ≡ 0)
+
+-- Prefixes exclude the first terminating NUL. Individual bytes may be
+-- on unrelated physical frames.
+abbrev pub Text : Words → ℕ → ℕ → ℕ → (ℕ → ℕ) → Type 0
+Text tree root src n ram = (i : ℕ) → i < n →
+    (source tree root (src + i) ram).0 ≡ true × 0 < (source tree root (src + i) ram).1
+
+-- The observed offset ranges over *all* slots in the completed prefix.
+-- The value witnessed at that offset is the last pointer stored there.
+abbrev pub Slots : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Slots bottom table count cursor watch value = (j : ℕ) → j < count → watch ≡ table + j * 8 →
+    bottom + cursor ≤ value × value < bottom + table
+
+-- The first null defines argc. All pages touched by each
+-- non-null pointer in the prefix must have been readable.
+abbrev pub Vector : Words → ℕ → ℕ → ℕ → (ℕ → ℕ) → Type 0
+Vector tree root vector argc ram = (i : ℕ) → i < argc →
+    Readable tree root (vector + i * 8) (vector + i * 8 + 8) × 0 < word tree root (vector + i * 8) ram

@@ -1,0 +1,184 @@
+-- A single execution combines the S2 scheduler, S3 memory and S4 family.
+-- Each key names one thread lifetime in one executable image. The logical map pid need
+-- not be injective across time, so both exec and PID reuse are allowed.
+from Rattle.rcore.specs.Hart use Cpu, Context, Resumed, Restored, TrapContext
+from Rattle.rcore.specs.Switch use
+    Spaces, State, Stable, Live, Protected, UserOwner, Step, Switches,
+    admit, replace, finish, advance, stay, cold, scratch, root, leaf
+from Rattle.rcore.specs.Process use Family, Valid, start, ProcessStep, ProcessSteps,
+    replace as reload, born, die, release, create, execute, leave, reap, unchanged, more, here
+from Rattle.rcore.specs.Vm use Pool, Init, Open, Dead, History, Change, close, retire,
+    later, here as head, Represents, UserAccess, vpn
+from Rattle.rcore.specs.Walk use ppn
+from Rattle.rcore.crate.proofs.Process use preserve, after_exec, after_exit
+from Rattle.rcore.crate.proofs.Vm use project, no_revival
+from Rattle.rcore.crate.proofs.Isolation use current_access
+from Rattle.rcore.crate.proofs.Switch use unique_execution
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌/◌, ◌%◌
+from std.Bool use true, false
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
+
+-- The two directions connect active image slots to processes. Every live
+-- slot must designate an open address space. Unpublished images may be
+-- open during ELF construction or deep copy.
+abbrev pub Aligned : Spaces → (ℕ → ℕ) → State → Family → Pool → Type 0
+Aligned m pid a f h =
+    ((i : ℕ) → Live a i → (f.mode (pid i) ≡ 1) × (f.image (pid i) ≡ m.image i) × Open h (m.image i))
+  × ((p : ℕ) → f.mode p ≡ 1 → Live a (f.image p) × (pid (f.image p) ≡ p))
+
+pub initial : {m : Spaces} {pid : ℕ → ℕ} {idle saved : Context} {h : Pool} →
+    m.image 0 ≡ 0 → pid 0 ≡ 0 → Open h 0 → Aligned m pid (admit (cold idle) 0 saved) start h
+initial leader root_pid active = (λ i valid. grind, λ p runnable. grind)
+
+-- A leader key also identifies the process image. A worker can join an
+-- existing group, leave it, block or be cancelled, without retiring the root.
+abbrev pub Threads : Spaces → (ℕ → ℕ) → State → State → Type 0
+Threads m pid a b =
+    ((i : ℕ) → Live b i → Live a (m.image i) × (pid (m.image i) ≡ pid i)
+                          × (m.image (m.image i) ≡ m.image i))
+  × ((j : ℕ) → Live a j → m.image j ≡ j → Live b j)
+
+-- At the process commit point all siblings have already been detached.
+abbrev pub Alone : (ℕ → ℕ) → State → Family → ℕ → Type 0
+Alone pid a f p = (a.current ≡ f.image p)
+    × ((i : ℕ) → Live a i → pid i ≡ p → i ≡ a.current)
+
+pub data Event (m : Spaces) (pid : ℕ → ℕ) :
+    State → Family → Pool → State → Family → Pool → Type 0 where
+  schedule : (a b : State) (f : Family) (h : Pool) →
+    Step m a b → Threads m pid a b → Event m pid a f h b f h
+  memory : (a : State) (f : Family) (h k : Pool) →
+    Change h k → ((i : ℕ) → Open h i → Open k i) → Event m pid a f h a f k
+  birth : (a : State) (f : Family) (h : Pool) (p c : ℕ) (ctx : Context) →
+    a.running ≡ true → a.current ≡ f.image p → f.mode p ≡ 1 → f.mode c ≡ 0 →
+    (pid (f.clock + 1) ≡ c × m.image (f.clock + 1) ≡ f.clock + 1) → Open h (f.clock + 1) →
+    Step m a (admit a (f.clock + 1) ctx) →
+    Event m pid a f h (admit a (f.clock + 1) ctx) (born f p c) h
+  swap : (a : State) (f : Family) (h : Pool) (p : ℕ) →
+    a.running ≡ true → Alone pid a f p → f.mode p ≡ 1 →
+    (pid (f.clock + 1) ≡ p × m.image (f.clock + 1) ≡ f.clock + 1) → Open h (f.clock + 1) → Open h a.current →
+    Step m a (replace a (f.clock + 1)) →
+    Event m pid a f h (replace a (f.clock + 1)) (reload f p) (close h a.current)
+  terminate : (a : State) (f : Family) (h : Pool) (p code : ℕ) →
+    a.running ≡ true → Alone pid a f p → 0 < p → f.mode p ≡ 1 →
+    Open h a.current → Step m a (finish a) →
+    Event m pid a f h (finish a) (die f p code) (close h a.current)
+  collect : (a : State) (f : Family) (h : Pool) (p c : ℕ) →
+    a.running ≡ true → a.current ≡ f.image p → f.mode p ≡ 1 →
+    f.edge p c ≡ true → f.mode c ≡ 2 →
+    Event m pid a f h a (release f c) h
+
+pub data Trace (m : Spaces) (pid : ℕ → ℕ) :
+    State → Family → Pool → State → Family → Pool → Type 0 where
+  stop : (s : State) (f : Family) (h : Pool) → Trace m pid s f h s f h
+  run : {a b c : State} {f g l : Family} {h k t : Pool} →
+    Event m pid a f h b g k → Trace m pid b g k c l t → Trace m pid a f h c l t
+
+pub family : {m : Spaces} {pid : ℕ → ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} →
+    Event m pid a f h b g k → ProcessStep f g
+family (schedule a b f h step same) = unchanged f
+family (memory a f h k change keep) = unchanged f
+family (birth a f h p c ctx running current parent free fresh active step) =
+    create f p c parent free
+family (swap a f h p running current live fresh active old step) = execute f p live
+family (terminate a f h p code running current nz live old step) = leave f p code nz live
+family (collect a f h p c running current live edge dead) = reap f p c edge dead
+
+pub align : {m : Spaces} {pid : ℕ → ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} →
+    Valid f → Aligned m pid a f h → Event m pid a f h b g k → Aligned m pid b g k
+align {m} valid agree (schedule a b f h step same) =
+    (λ i live. grind (same.0 i live, agree.0 (m.image i)),
+     λ p run. grind (agree.1 p run, agree.0 (f.image p), same.1 (f.image p)))
+align valid agree (memory a f h k change keep) =
+    (λ i live. let (owner, image, active) = agree.0 i live in
+        (owner, image, keep _ active), agree.1)
+align valid agree (birth a f h p c ctx running current parent free fresh active step) =
+    (λ i live. grind (agree.0 i), λ j run. grind (agree.1 j, valid.2 j))
+align {pid = pid} valid agree (swap a f h p running current live fresh active old step) =
+    (λ i alive. grind (agree.0 i, valid.2 p, current.1 i, agree.1 p live, agree.1 (pid i)),
+     λ j run. grind (agree.1 j, valid.2 p, valid.2 j, agree.1 p live))
+align {pid = pid} valid agree (terminate a f h p code running current nz live old step) =
+    (λ i alive. grind (agree.0 i, current.1 i, agree.1 p live, agree.1 (pid i)), λ j run. grind (agree.1 j, agree.1 p live))
+align valid agree (collect a f h p c running current live edge dead) =
+    (λ i alive. grind (agree.0 i alive), λ j run. grind (agree.1 j))
+
+-- Each primitive commit contributes either a switch, a lifetime or
+-- page-table transition, or both. A reap stutters on both projections.
+pub extend : {m : Spaces} {pid : ℕ → ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool}
+    {c : State} {t : Pool} →
+    Event m pid a f h b g k → Switches m b c → History k t → Switches m a c × History h t
+extend (schedule a b f h step same) path hist = (advance step path, hist)
+extend (memory a f h k change keep) path hist = (path, later change hist)
+extend (birth a f h p c ctx running current parent free fresh active step) path hist =
+    (advance step path, hist)
+extend (swap a f h p running current live fresh active old step) path hist =
+    (advance step path, later (retire h a.current old) hist)
+extend (terminate a f h p code running current nz live old step) path hist =
+    (advance step path, later (retire h a.current old) hist)
+extend (collect a f h p c running current live edge dead) path hist = (path, hist)
+
+pub project_trace : {m : Spaces} {pid : ℕ → ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} →
+    Valid f → Aligned m pid a f h → Trace m pid a f h b g k →
+    Valid g × Aligned m pid b g k × ProcessSteps f g × Switches m a b × History h k
+project_trace valid agree (stop a f h) = (valid, agree, here f, stay a, head h)
+project_trace valid agree (run event rest) =
+    let step = family event in
+    let (good, aligned, family_steps, switches, history) =
+        project_trace (preserve valid step) (align valid agree event) rest in
+    let (all_switches, all_changes) = extend event switches history in
+    (good, aligned, more step family_steps, all_switches, all_changes)
+
+-- Include construction of initproc's address space. The boot pool may
+-- already have user leaves when the first runnable process is published.
+pub join : {s t u : Pool} → History s t → History t u → History s u
+join (head _) rest = rest
+join (later one tail) rest = later one (join tail rest)
+
+-- At a real return boundary the hart runs the selected image of an active
+-- process. All three paths in current_access are projections of ONE trace.
+pub process_access : {m : Spaces} {pid : ℕ → ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool}
+    {before switched user : Cpu} {frames : ℕ → TrapContext} {original : Pool} →
+    Stable m a → Valid f → Aligned m pid a f h → Trace m pid a f h b g k →
+    b.running ≡ true → Protected m b → before.supervisor ≡ true →
+    before.satp ≡ m.kernel → before.synced ≡ true → Resumed before b.loaded switched →
+    Restored switched (frames (ppn (leaf m (m.token b.current) (scratch (m.tid b.current))).1)) (m.token b.current) (scratch (m.tid b.current)) user →
+    Init original.mem → History original h →
+    ((i : ℕ) → Live b i → Represents k.mem m.words (root (m.token i)) (m.image i)) →
+    (va q pa : ℕ) → UserAccess m.words (root user.satp) va q pa →
+    Valid g × UserOwner m b.current user × Open k (m.image b.current)
+    × (g.mode (pid b.current) ≡ 1) × (g.image (pid b.current) ≡ m.image b.current)
+    × ((p : ℕ) → g.mode p ≡ 1 → g.image p ≡ m.image b.current → p ≡ pid b.current)
+    × (k.mem.owner (pa / 4096) ≡ (g.image (pid b.current) + 1, vpn va))
+    × (pa % 4096 ≡ va % 4096)
+    × ((p i tag : ℕ) → k.mem.owner p ≡ (i + 1, tag) → 0x8000000 ≤ tag → pa / 4096 ≢ p)
+    × ((p : ℕ) → original.mem.owner p ≡ (0, 1) → pa / 4096 ≢ p)
+process_access {m} {pid} {a} {f} {h} {b} {g} {k}
+               {before} {switched} {user} {frames} {original}
+               stable valid aligned trace running protected kernel satp synced resumed restored
+               init boot models va q pa access =
+    let (good, matching, family_steps, switches, history) = project_trace valid aligned trace in
+    let (owner, live, belongs, offset, reserved) =
+        current_access {m = m} {before = before} {h = switched} {user = user} {frames = frames}
+            {s = original.mem} {t = k.mem} stable switches running protected kernel satp synced
+            resumed restored init (project (join boot history)) models va q pa access in
+    let (active, image, open_image) = matching.0 b.current live in
+    (good, owner, open_image, active, image,
+        λ p ok same. grind (matching.1 p ok), grind, offset,
+        λ p i tag owned bound. grind, reserved)
+
+-- A closed memory image can never regain the CPU, even after that same
+-- frame, user root, PID or stack number has been reused for new images.
+pub closed_never_runs : {m : Spaces} {pid : ℕ → ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} →
+    Stable m a → Valid f → Aligned m pid a f h → Trace m pid a f h b g k →
+    b.running ≡ true → (i : ℕ) → Dead h i → m.image b.current ≢ i
+closed_never_runs {b = b} stable valid aligned trace running i dead same =
+    let (good, matching, family_steps, switches, history) = project_trace valid aligned trace in
+    let alive = (unique_execution stable switches running).0 in
+    grind (matching.0 b.current alive, no_revival {i = i} dead history)

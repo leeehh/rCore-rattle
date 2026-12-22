@@ -1,0 +1,79 @@
+-- A simulation scratchpad for a single process and resource class. A request
+-- names at most one unit, whose temporary acquisition and return cancel out.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false, cond
+from native.Bool use eqb
+from std.Logic use ◌⊎◌, ◌↔◌
+from std.Path use ◌≡◌
+
+pub record Snapshot : Type 0 where
+  pub rows : ℕ
+  pub need : ℕ → Bool × ℕ
+  pub held : ℕ → ℕ → ℕ
+  pub work : ℕ → ℕ
+  pub done : ℕ → Bool
+
+abbrev pub Ready : Snapshot → ℕ → Type 0
+Ready s i = (i < s.rows) × (s.done i ≡ false)
+    × (((s.need i).0 ≡ false) ⊎ (0 < s.work (s.need i).1))
+
+abbrev pub Complete : Snapshot → Type 0
+Complete s = (i : ℕ) → i < s.rows → s.done i ≡ true
+
+abbrev pub finish : Snapshot → ℕ → Snapshot
+finish s i = record s {
+    done = λ k. cond (eqb i k) true (s.done k);
+    work = λ r. s.work r + s.held i r;
+}
+
+-- A witness contains exactly one step per unfinished row, in any order.
+-- The next step may not choose an already finished row.
+pub data Sequence : Snapshot → Type 0 where
+  empty : {s : Snapshot} → Complete s → Sequence s
+  next : {s : Snapshot} (i : ℕ) → Ready s i → Sequence (finish s i) → Sequence s
+
+abbrev pub unfinished : (ℕ → Bool) → ℕ → ℕ
+unfinished done zero = 0
+unfinished done (suc k) = unfinished done k + cond (done k) 0 1
+
+abbrev pub Skipped : Snapshot → ℕ → ℕ → Type 0
+Skipped s end stalled =
+    ((i : ℕ) → i < end → Ready s i → ⊥)
+    × (stalled ≤ s.rows)
+    × (stalled < s.rows → s.done stalled ≡ false)
+    × (stalled ≡ s.rows → (i : ℕ) → i < end → s.done i ≡ true)
+
+abbrev pub Pick : Snapshot → ℕ → ℕ → Type 0
+Pick s i stalled = (i ≤ s.rows) × (i < s.rows → Ready s i)
+    × (i ≡ s.rows → Skipped s s.rows stalled)
+
+-- Two threads already hold one unit each. Thread 0 needs resource 0,
+-- thread 1 needs resource 1. held i (1 - i) = 1 for each real row.
+abbrev pub pair : ℕ → ℕ → Bool → Bool → Snapshot
+pair x y a b = record {
+    rows = 2;
+    need = λ i. (true, i);
+    held = λ i r. cond (eqb (i + r) 1) 1 0;
+    work = λ r. cond (eqb r 0) x (cond (eqb r 1) y 0);
+    done = λ i. cond (eqb i 0) a (cond (eqb i 1) b false);
+}
+
+-- A concrete iteration history. No more steps are required after an
+-- unsuccessful selection, so the terminal state can be an incomplete one.
+pub data Prefix (s : Snapshot) : Snapshot → Type 0 where
+  initial : Prefix s s
+  advance : {t : Snapshot} → Prefix s t → (i : ℕ) → Ready t i → Prefix s (finish t i)
+
+abbrev pub credited : Snapshot → ℕ → ℕ → ℕ
+credited s r zero = 0
+credited s r (suc k) = credited s r k + cond (s.done k) (s.held k r) 0
+
+-- Slot replacement models the live request vector, independently of all
+-- destructive work on a private scratchpad.
+abbrev pub put : Snapshot → ℕ → (Bool × ℕ) → Snapshot
+put s t slot = record s { need = λ i. cond (eqb i t) slot (s.need i); }
+
+abbrev pub Reply : Snapshot → Bool → ℕ → (Bool × ℕ) → Type 0
+Reply trial enabled id slot =
+    ((slot.0 ≡ true) ↔ ((enabled ≡ false) ⊎ Sequence trial))
+    × (slot.1 ≡ cond slot.0 id 0)

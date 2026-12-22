@@ -1,0 +1,81 @@
+//! File-system ports on the verification target.
+pub mod directory;
+pub mod storage;
+pub mod pipe;
+
+/// A concrete table with room for three slots. A new descriptor can be
+/// staged while there is room to append. The generic contracts used by
+/// the kernel quantify over all lengths and object identities.
+#[derive(Drop)]
+pub struct Slots {
+    pub size: u64,
+    pub first: u64,
+    pub second: u64,
+    pub third: u64,
+    pub staged: u64,
+    pub queued: u64,
+    ghost capacity: { size ≤ 3 },
+}
+
+impl crate::hal::fs::Table for Slots {
+    ghost count = { λ t. t.size };
+    ghost slots = { λ t i. cond (eqb i 0) t.first (cond (eqb i 1) t.second t.third) };
+    ghost pending = { λ t. cond (ltb t.size 3) t.staged 0 };
+    ghost queued = { λ t. cond (ltb t.size 2) t.queued 0 };
+
+    #[total]
+    fn len(&self) -> u64 { self.size }
+
+    #[total]
+    fn occupied(&self, index: u64) -> bool {
+        if index == 0 { self.first != 0 }
+        else if index == 1 { self.second != 0 }
+        else { self.third != 0 }
+    }
+
+    #[total]
+    fn install(&mut self, index: u64) {
+        if index == 0 { self.first = self.staged; }
+        else if index == 1 { self.second = self.staged; }
+        else { self.third = self.staged; }
+        self.staged = if self.size < 2 { self.queued } else { 0 };
+        self.queued = 0;
+        if index == self.size { self.size += 1; }
+    }
+
+    #[total]
+    fn remove(&mut self, index: u64) {
+        if index == 0 { self.first = 0; }
+        else if index == 1 { self.second = 0; }
+        else { self.third = 0; }
+    }
+
+    #[total]
+    fn clear(&mut self) { self.size = 0; }
+}
+
+/// Project either the copied object identity or a hole at an arbitrary FD.
+#[derive(Drop)]
+pub struct Fork {
+    pub size: u64,
+    pub copied: u64,
+    pub watch: u64,
+    pub parent: u64,
+    pub child: u64,
+}
+
+impl crate::hal::fs::CloneTable for Fork {
+    ghost count = { λ f. f.size };
+    ghost built = { λ f. f.copied };
+    ghost source = { λ f i. cond (eqb i f.watch) f.parent 0 };
+    ghost target = { λ f i. cond (eqb i f.watch) f.child 0 };
+
+    #[total]
+    fn len(&self) -> u64 { self.size }
+
+    #[total]
+    fn append(&mut self, index: u64) {
+        if self.watch == index { self.child = self.parent; }
+        self.copied += 1;
+    }
+}

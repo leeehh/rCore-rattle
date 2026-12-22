@@ -1,0 +1,44 @@
+//! Exercise the same calls on a cache line, a final bitmap slot, and
+//! arbitrary observation points in a file spanning two index levels.
+use crate::verified::{bitmap, cache, layout, inode};
+use crate::platform::fs::storage::{Line, Last, Io, Tree};
+
+#[total]
+pub fn final_slot() {
+    let mut b = Last { taken:false };
+    let allocated = bitmap::allocate(&mut b, 1);
+    prove! { allocated ≡ 0 × b.taken ≡ true };
+    let full = bitmap::allocate(&mut b, 1);
+    prove! { full ≡ 1 × b.taken ≡ true };
+    let released = bitmap::release(&mut b, 1, allocated);
+    prove! { released ≡ true × b.taken ≡ false };
+    let twice = bitmap::release(&mut b, 1, allocated);
+    prove! { twice ≡ false × b.taken ≡ false };
+}
+
+#[total]
+pub fn growth(watch:u64, id:u32, prior:u32) {
+    let mut tree = Tree { start:157, current:157, watch, source:id, target:prior };
+    inode::visit(&mut tree, 156, 285);
+    prove! { tree.current ≡ 289 };
+    prove! { watch < 157 → tree.target ≡ prior };
+    prove! { 157 ≤ watch → watch < 289 → tree.target ≡ id };
+    let mut ids = Tree { start:0, current:0, watch, source:tree.target, target:0 };
+    inode::visit(&mut ids, 0, 285);
+    prove! { ids.current ≡ 289 × (watch < 289 → ids.target ≡ tree.target) };
+    let last = layout::leaf(284);
+    prove! { last ≡ (3, 1, 0) };
+}
+
+#[total]
+pub fn cross_sector(watch:u64, byte:u8, prior:u8, disk:u8) {
+    let mut io = Io { base:511, done:0, watch, source:byte, target:prior };
+    let copied = inode::transfer(&mut io, 516, 511, 80);
+    prove! { copied ≡ 5 × (watch < 5 → io.target ≡ byte) × (5 ≤ watch → io.target ≡ prior) };
+    let mut line = Line { modified:true, latest:io.target, disk };
+    cache::sync(&mut line);
+    prove! { line.modified ≡ false × line.disk ≡ io.target };
+    let mut eof = Io { base:516, done:0, watch, source:byte, target:prior };
+    let none = inode::transfer(&mut eof, 516, 516, 1);
+    prove! { none ≡ 0 × eof.target ≡ prior };
+}

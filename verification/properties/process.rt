@@ -1,0 +1,106 @@
+//! End-to-end calls through the shared lifecycle policy on model ports.
+use crate::kernel::{process, trap};
+use crate::platform::process::{Child, Leaving, Pair, Collection};
+
+/// The copy HAL supplies the child frame after ecall has advanced sepc.
+/// Only the child's return value and its kernel stack top are overwritten.
+#[total]
+pub fn fork(parent: &mut trap::TrapContext, child: &mut trap::TrapContext,
+            port: &mut Child, pid: u64, sp: u64)
+    requires deep_copy { child.old ≡ parent.old }
+    requires fresh { 0 < pid × port.old.parent_set ≡ false × port.old.listed ≡ false × port.old.copies ≡ 0 }
+    ensures parent_return { parent.new.a0 ≡ pid × parent.new.sepc ≡ parent.old.sepc }
+    ensures child_return { child.new.a0 ≡ 0 × child.new.sepc ≡ parent.old.sepc × child.new.kernel_sp ≡ sp }
+    ensures linked { port.new.parent_set ≡ true × port.new.listed ≡ true × port.new.copies ≡ 1 }
+{
+    process::fork_frame(child, sp);
+    process::publish(port);
+    trap::return_value(parent, pid);
+}
+
+#[total]
+pub fn transfer(port: &mut Leaving, pid: u64, code: u32)
+    requires active { 0 < pid × port.old.stage ≡ 0 }
+    ensures zombie { port.new.stage ≡ 3 × port.new.code ≡ code }
+    ensures orphans { port.new.moved ≡ port.old.count × port.new.transferred ≡ ltb port.old.watch port.old.count }
+{
+    let count = port.count;
+    let done = process::exit(port, pid, count, code);
+    prove! { done ≡ true };
+}
+
+#[total]
+pub fn wait_any(code: u32, writable: bool) {
+    let pair = Pair { first: (5, false), second: (9, true) };
+    let choice = process::wait(&pair, 2, 0xffff_ffff_ffff_ffff);
+    prove! { choice ≡ (2, 1) };
+    let mut port = Collection { selected: choice.1, can_write: writable, copied: false, code: 0, removed: false };
+    let ok = process::collect(&mut port, choice.1, code);
+    prove! { ok ≡ writable };
+    prove! { ok ≡ false → port.removed ≡ false × port.copied ≡ false × port.code ≡ 0 };
+    prove! { ok ≡ true → port.removed ≡ true × port.copied ≡ true × port.code ≡ code };
+}
+
+/// An already expanded heap must be discarded on an exec to an ELF with
+/// exactly the same stack top as the old one. Distinct roots and Trap
+/// pages prevent writes to the new frame from aliasing the active one.
+#[total]
+pub fn reset_heap(pid: u64, entry: u64, status: u64) {
+    let mut port = crate::platform::process::Replacement {
+        pid, stage: 0, active: (1, 2), staged: (3, 4),
+        heap: (0xc000, 0xc000, 0xd000), user: (5, 6, 7, 8), supervisor: (8, 9, 10),
+    };
+    let result = process::exec(&mut port, entry, 0xc000, 0xbfd8, 2, 0xbfe8, status, 8, 9, 10);
+    prove! { port.pid ≡ pid × port.stage ≡ 3 × port.active ≡ (3, 4) };
+    prove! { port.heap ≡ (0xc000, 0xc000, 0xc000) × port.user ≡ (entry, 0xbfd8, 2, 0xbfe8) };
+    prove! { result ≡ port.user.2 };
+    prove! { port.supervisor ≡ (8, 9, 10) };
+}
+
+/// A newly loaded executable starts from its own entry and empty heap.
+/// Queue insertion happens only after the new private frame exists.
+#[total]
+pub fn publish(port: &mut Child, entry: u64, user_sp: u64, status: u64,
+             kernel_satp: u64, kernel_sp: u64, handler: u64) -> trap::TrapContext
+    requires private { port.old.parent_set ≡ false × port.old.listed ≡ false × port.old.copies ≡ 0 }
+    ensures published { port.new.parent_set ≡ true × port.new.listed ≡ true × port.new.copies ≡ 1 }
+    ensures start { result.sepc ≡ entry × result.sp ≡ user_sp × result.a0 ≡ 0 }
+    ensures metadata { result.kernel_sp ≡ kernel_sp × result.kernel_satp ≡ kernel_satp × result.trap_handler ≡ handler }
+{
+    let heap = process::image(user_sp);
+    let frame = trap::TrapContext::initial(entry, user_sp, status, kernel_satp, kernel_sp, handler);
+    prove! { heap.0 ≡ frame.sp × heap.1 ≡ frame.sp × heap.2 ≡ frame.sp };
+    prove! { bit_and frame.sstatus 0x100 ≡ 0 };
+    process::publish(port);
+    frame
+}
+
+/// The generic trap path writes the return value to the *new* a0.
+/// Rejected argument vectors never reach seed or commit.
+#[total]
+pub fn replace(
+    port: &mut crate::platform::process::Replacement,
+    stack: &mut crate::platform::process::Stack,
+    mem: &crate::platform::walk::Pair,
+    bytes: &crate::platform::walk::Byte,
+    vector: u64,
+    top: u64,
+    entry: u64,
+    status: u64,
+) -> u64
+    requires loaded { port.old.stage ≡ 0 }
+    requires distinct { port.old.active.0 ≢ port.old.staged.0 × port.old.active.1 ≢ port.old.staged.1 }
+    ensures failure { result ≡ 0xffffffffffffffff → port.new ≡ port.old }
+    ensures heap { result < 1024 → port.new.heap ≡ (top, top, top) }
+    ensures startup {
+        result < 1024 → port.new.user.0 ≡ entry × port.new.user.2 ≡ result
+          × specs.argv.Layout top result port.new.user.3 port.new.user.1
+    }
+    ensures status { result < 1024 ⊎ result ≡ 0xffffffffffffffff }
+{
+    let info = crate::kernel::argv::pack(mem, bytes, stack, 1, vector, top);
+    if !info.0 {
+        return 0xffff_ffff_ffff_ffff;
+    }
+    process::exec(port, entry, top, info.3, info.1, info.2, status, 8, 9, 10)
+}

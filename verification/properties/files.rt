@@ -1,0 +1,45 @@
+use crate::kernel::fs::{fd, open, inode, stat};
+use crate::platform::fs::{Slots, Fork};
+use crate::platform::walk::{Pair, Stream};
+
+#[total]
+pub fn reuse(object: u64)
+    requires { 2 < object }
+{
+    let mut table = Slots { size: 2, first: 1, second: 2, third: 0, staged: 0, queued: 0 };
+    let ok = fd::close(&mut table, 0);
+    table.staged = object;
+    let id = fd::publish(&mut table);
+    prove! { ok ≡ true × id ≡ 0 × table.first ≡ object × table.second ≡ 2 };
+    let mut fork = Fork { size: table.size, copied: 0, watch: id, parent: table.first, child: 0 };
+    fd::inherit(&mut fork);
+    fd::release(&mut table);
+    prove! { table.size ≡ 0 × fork.child ≡ object };
+}
+
+#[total]
+pub fn short_read() {
+    let flags = open::intent(0, true);
+    let ok = inode::allowed(false, flags.1, flags.2, 7, 80);
+    let denied = inode::allowed(true, flags.1, flags.2, 7, 80);
+    prove! { flags.0 ≡ 1 × ok ≡ true × denied ≡ false };
+    let tree = Pair { first: 0x2017, second: 0x5017 };
+    let mut out = Stream { offset: 1, cursor: 0, from: 0 };
+    let got = inode::transfer(&tree, &mut out, 1, 4095, 80, false, 9, 7);
+    prove! { got ≡ (true, 2) × out.from ≡ 0x14000 × out.cursor ≡ 2 };
+    let end = inode::advance(7, got.1);
+    let truncate = open::intent(512, true);
+    let eof = inode::extent(false, 0, end, 80);
+    prove! { truncate.0 ≡ 3 × end ≡ 9 × eof ≡ 0 };
+}
+
+#[total]
+pub fn stat_pages() {
+    let bad = Pair { first: 0x2017, second: 0x5013 };
+    let mut out = Stream { offset: 79, cursor: 0, from: 0 };
+    let fail = stat::store(&bad, &mut out, 1, 4095);
+    prove! { fail ≡ false × out.cursor ≡ 0 };
+    let tree = Pair { first: 0x2017, second: 0x5017 };
+    let ok = stat::store(&tree, &mut out, 1, 4095);
+    prove! { ok ≡ true × out.cursor ≡ 80 × out.from ≡ 0x1404e };
+}

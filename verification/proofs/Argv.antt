@@ -1,0 +1,29 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+from std.Bool use true
+from Rattle.rcore.specs.Argv use Layout, Slots, Copied, source, Vector, word
+from Rattle.rcore.specs.Walk use Words
+
+-- Apply the pack contract at an arbitrary nonterminal argv slot. Its
+-- address precedes the terminating pointer, and the published pointer
+-- falls in the string area rather than the vector or the old heap.
+pub argument : {top argc argv sp watch value : ℕ} →
+    Layout top argc argv sp →
+    Slots (top - 8192) (argv - (top - 8192)) argc (sp - (top - 8192)) watch value →
+    (i : ℕ) → i < argc → watch + (top - 8192) ≡ argv + i * 8 →
+    (sp ≤ value) × (value < argv) × (argv + i * 8 + 8 ≤ top - 8)
+argument layout slots i inside watched = grind (slots i)
+
+-- The final source byte is checked by length. Applying the byte-copy
+-- postcondition at its destination gives a real NUL in the new image.
+pub terminated : {tree : Words} {ram : ℕ → ℕ} {root src dst n before after : ℕ} →
+    0 < n → source tree root (src + n - 1) ram ≡ (true, 0) →
+    Copied tree root src dst n ram (dst + n - 1) before after → after ≡ 0
+terminated nonempty nul copied = grind (copied.0)
+
+-- The pointer count is determined by the caller's snapshot.
+pub unique_argc : {tree : Words} {ram : ℕ → ℕ} {root vector left right : ℕ} →
+    Vector tree root vector left ram → word tree root (vector + left * 8) ram ≡ 0 →
+    Vector tree root vector right ram → word tree root (vector + right * 8) ram ≡ 0 →
+    left ≡ right
+unique_argc {left = left} {right = right} a end_a b end_b = grind (a right, b left)

@@ -1,0 +1,114 @@
+from Rattle.rcore.specs.Files use Files, Valid, Live, Action, initial, child, exited,
+    opened, set, amount, buffer, moved, landed, Request, grant,
+    existing, fresh, close, alias, remove, transfer, unchanged, duplicate, connect, pin, unpin, send, receive
+from Rattle.rcore.specs.Directory use Namespace, Step, Steps, create, link, unlink,
+    unchanged as same, erase, Valid as Named
+from Rattle.rcore.specs.Walk use Words
+from Rattle.rcore.specs.Process use Family, start
+from Rattle.rcore.crate.proofs.Directory use stale, named
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
+from std.List use List
+
+pub boot : (d : Namespace) (size : ℕ → ℕ) (bytes : ℕ → ℕ → ℕ) →
+    Valid start (initial d size bytes)
+boot d size bytes = (grind, λ p fd. grind, λ p fd dead. grind)
+
+pub directory : {keys : List ℕ} {w : Words} {root p actor : ℕ} {s t : Files} →
+    Action keys w root p actor s t → Step keys s.dir t.dir
+directory (existing s key fd flags free nz ok) = same s.dir
+directory (fresh s key fd flags id free ok inside empty nz unused) =
+    create s.dir key id inside empty nz unused
+directory (duplicate s old fd active free) = same s.dir
+directory (connect s r b va free available fits mapped) = same s.dir
+directory (pin s fd free high pipe) = same s.dir
+directory (unpin s high) = same s.dir
+directory (send s id va byte held high writer right mapped byte_ok room) = same s.dir
+directory (receive s id va byte high reader right mapped nonempty front) = same s.dir
+directory (close s fd active) = same s.dir
+directory (alias s old key id inside empty target nz used room) =
+    link s.dir old key id inside empty target nz used room
+directory (remove s key id target nz used room) = unlink s.dir key id target nz used room
+directory (transfer s r permit) = same s.dir
+directory (unchanged s) = same s.dir
+
+pub preserve : {keys : List ℕ} {w : Words} {root p actor : ℕ} {s t : Files} {f : Family} →
+    Valid f s → f.mode p ≡ 1 → Action keys w root p actor s t → Valid f t
+preserve (bound, ids, inactive) live (existing s key fd flags free nz ok) =
+    (grind, λ q n. grind (ids q n), λ q n dead. grind (inactive q n dead))
+preserve (bound, ids, inactive) live (fresh s key fd flags id free ok inside empty nz unused) =
+    (grind, λ q n. grind (ids q n), λ q n dead. grind (inactive q n dead))
+preserve {p = p} (bound, ids, inactive) live (duplicate s old fd active free) =
+    (bound, λ q n. grind (ids q n, ids p old), λ q n dead. grind (inactive q n dead))
+preserve (bound, ids, inactive) live (connect s r b va free available fits mapped) =
+    (grind, λ q n. grind (ids q n), λ q n dead. grind (inactive q n dead))
+preserve valid live (pin s fd free high pipe) = valid
+preserve valid live (unpin s high) = valid
+preserve valid live (send s id va byte held high writer right mapped byte_ok room) = valid
+preserve valid live (receive s id va byte high reader right mapped nonempty front) = valid
+preserve (bound, ids, inactive) live (close s fd active) =
+    (bound, λ q n. grind (ids q n), λ q n dead. grind (inactive q n dead))
+preserve valid live (alias s old key id inside empty target nz used room) = valid
+preserve valid live (remove s key id target nz used room) = valid
+preserve valid live (transfer s r permit) = valid
+preserve valid live (unchanged s) = valid
+
+-- No existing open description changes its position on open or truncate.
+pub independent : {s : Files} {f : Family} → Valid f s →
+    (d : Namespace) (p fd id flags : ℕ) (reset : Bool) (q n : ℕ) →
+    let t = opened s d p fd id flags reset in
+    (t.slot p fd ≢ s.slot q n) × (t.pos (t.slot p fd) ≡ 0)
+    × (t.pos (s.slot q n) ≡ s.pos (s.slot q n)) × (reset ≡ true → t.size id ≡ 0)
+independent (bound, ids, inactive) d p fd id flags reset q n = grind (ids q n)
+
+pub identified : {keys : List ℕ} (s : Files) → Named keys s.dir → 2 ≤ s.last →
+    (key p fd flags : ℕ) (reset : Bool) → 0 < s.dir.entries key →
+    let t = opened s s.dir p fd (s.dir.entries key) flags reset in Live t (t.slot p fd)
+identified {keys} s valid bound key p fd flags reset nz =
+    grind (named {keys = keys} {s = s.dir} valid key nz)
+
+-- Even an alias inherited by a child must not address a reallocated
+-- inode. Only the identity and saved stamp of the old handle are needed.
+pub rejected : {keys : List ℕ} {d : Namespace} (t : Files) (key id h : ℕ) →
+    d.entries key ≡ id → 0 < id → d.links id ≡ 1 → Steps keys (erase d key id) t.dir →
+    t.inode h ≡ id → t.stamp h ≡ d.generation id → Live t h → ⊥
+rejected {keys} {d} t key id h found nz last path inode stamp live =
+    stale {keys = keys} {s = d} {t = t.dir} key id found nz last path grind
+
+-- The slot map and identity stay fixed. A read stops at EOF, shares
+-- the new position with all aliases, and leaves every other offset alone.
+pub progress : (w : Words) (root : ℕ) (s : Files) (h : ℕ) (r : Request) →
+    let t = moved w root s h r in
+    (amount s h r ≤ r.len) × (t.slot ≡ s.slot)
+    × ((q fd : ℕ) → s.slot q fd ≡ h → t.pos (t.slot q fd) ≡ s.pos h + amount s h r)
+    × ((k : ℕ) → k ≢ h → t.pos k ≡ s.pos k)
+    × (r.writing ≡ false → s.size (s.inode h) ≤ s.pos h → t.pos h ≡ s.pos h)
+progress w root s h r = (grind, grind, λ q fd same. grind, λ k other. grind, grind)
+
+pub shared : (w : Words) (root : ℕ) (s : Files) (p c fd : ℕ) (r : Request) →
+    let t = child s p c true in
+    let u = moved w root t (t.slot c fd) r in
+    (u.slot c fd ≡ s.slot p fd) × (u.pos (u.slot p fd) ≡ s.pos (s.slot p fd) + amount s (s.slot p fd) r)
+    × ((child s p c false).slot c (fd + 3) ≡ 0)
+shared w root s p c fd r = grind
+
+pub read_byte : (w : Words) (root : ℕ) (s : Files) (h : ℕ) (r : Request) →
+    r.writing ≡ false → (j : ℕ) → j < amount s h r →
+    (s.pos h + j < s.size (s.inode h))
+    × (buffer w root s h r j ≡ s.bytes (s.inode h) (s.pos h + j))
+    × ((i k : ℕ) → (moved w root s h r).bytes i k ≡ s.bytes i k)
+read_byte w root s h r read j bound = (grind, grind, λ i k. grind)
+
+pub write_byte : (w : Words) (root : ℕ) (s : Files) (h : ℕ) (r : Request) →
+    r.writing ≡ true → (j : ℕ) → j < amount s h r →
+    let t = moved w root s h r in
+    (s.pos h + j < t.size (s.inode h))
+    × (t.bytes (s.inode h) (s.pos h + j) ≡ r.ram (landed w root r j))
+    × ((i k : ℕ) → i ≢ s.inode h → t.bytes i k ≡ s.bytes i k)
+    × ((k : ℕ) → k < s.size (s.inode h) → k < s.pos h → t.bytes (s.inode h) k ≡ s.bytes (s.inode h) k)
+    × ((k : ℕ) → s.pos h + r.len ≤ k → t.bytes (s.inode h) k ≡ s.bytes (s.inode h) k)
+    × ((k : ℕ) → s.size (s.inode h) ≤ k → k < s.pos h → t.bytes (s.inode h) k ≡ 0)
+write_byte w root s h r writing j bound =
+    (grind, grind, λ i k different. grind, λ k old left. grind, λ k right. grind, λ k hole left. grind)

@@ -1,0 +1,137 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Deadlock ⦃this_target : ThisTarget⦄ where
+use Rattle.rcore.crate.needs
+-- Eliminating any ready row preserves existence of a full sequence.
+from Rattle.rcore.specs.Deadlock use Snapshot, Ready, Complete, finish, Sequence,
+    empty, next, Pick, Skipped, unfinished, pair, Prefix, initial, advance, credited, put, Reply
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false, cond
+from native.Bool use eqb, ltb
+from std.Logic use ◌⊎◌, ◌↔◌, ◌≢◌, inl, inr
+from std.Path use ◌≡◌, refl, fun_ext
+
+pub commute : (s : Snapshot) (i j : ℕ) →
+    finish (finish s i) j ≡ finish (finish s j) i
+commute s i j =
+    let marks : (finish (finish s i) j).done ≡ (finish (finish s j) i).done = fun_ext λ k. grind in
+    let tally : (finish (finish s i) j).work ≡ (finish (finish s j) i).work = fun_ext λ k. grind in
+    rw (marks, tally) refl
+
+pub promote : {s : Snapshot} → Sequence s → (j : ℕ) → Ready s j → Sequence (finish s j)
+promote (empty all) j ok = absurd (grind (all j ok.0))
+promote {s} (next i enabled rest) j ok =
+    let sides : (i ≡ j) ⊎ (i ≢ j) = grind in
+    elim sides [
+      | inl same ↦ rw (← same) rest
+      | inr different ↦ next i grind (rw (commute s j i) (promote rest j grind))
+    ]
+
+pub eligible : (s : Snapshot) (i : ℕ) → Ready s i → (Sequence s ↔ Sequence (finish s i))
+eligible s i ok = ((λ path. promote path i ok), next i ok)
+
+pub decide : (s : Snapshot) (i stalled : ℕ) → Pick s i stalled → i ≡ s.rows →
+    ((stalled ≡ s.rows) ↔ Sequence s)
+decide s i stalled pick last =
+    let stop = pick.2 last in
+    ((λ complete. empty (stop.3 complete)),
+     elim [
+       | empty all ↦ grind (all stalled)
+       | next j ready rest ↦ absurd (stop.0 j ready.0 ready)
+     ])
+
+pub progress : (done : ℕ → Bool) (n i : ℕ) → done i ≡ false →
+    unfinished (λ j. cond (eqb i j) true (done j)) n + cond (ltb i n) 1 0
+      ≡ unfinished done n
+progress done zero i h = grind
+progress done (suc n) i h = grind (progress done n i h)
+
+pub limit : (done : ℕ → Bool) (n : ℕ) → unfinished done n ≤ n
+limit done zero = grind
+limit done (suc n) = grind (limit done n)
+
+pub kernel-deadlock-is_safe-loop-choice-preserved {𝓁} :
+    needs.kernel-deadlock-is_safe-loop-choice-preserved-goal {𝓁}
+kernel-deadlock-is_safe-loop-choice-preserved g known =
+    let s = g.P-Scratch.snap known.loop-choice.board in
+    let i = known.loop-choice.choice.0 in
+    let prior = known.loop-choice.invariant.0 in
+    let take = eligible s i (known.loop-choice.invariant.1.1 grind) in
+    ((λ chain. prior.0 (take.1 (rw (← known.finish.ensures.update) chain)),
+       λ chain. rw (known.finish.ensures.update) (take.0 (prior.1 chain))),
+     known.pick-choice-2.ensures.selected,
+     rw (known.finish.ensures.update) (advance known.loop-choice.invariant.2 i grind))
+
+pub kernel-deadlock-is_safe-loop-choice-smaller {𝓁} :
+    needs.kernel-deadlock-is_safe-loop-choice-smaller-goal {𝓁}
+kernel-deadlock-is_safe-loop-choice-smaller g known =
+    let s = g.P-Scratch.snap known.loop-choice.board in
+    let i = known.loop-choice.choice.0 in
+    let ok = known.loop-choice.invariant.1.1 grind in
+    rw (known.finish.ensures.update) (grind (progress s.done s.rows i ok.1))
+
+pub kernel-deadlock-is_safe-returns-clause-verdict {𝓁} :
+    needs.kernel-deadlock-is_safe-returns-clause-verdict-goal {𝓁}
+kernel-deadlock-is_safe-returns-clause-verdict g known =
+    let s = g.P-Scratch.snap known.loop-choice.board in
+    let pick = known.loop-choice.choice in
+    let prior = known.loop-choice.invariant.0 in
+    let answer = decide s pick.0 pick.1 known.loop-choice.invariant.1 grind in
+    (λ yes. prior.0 (answer.0 grind), λ path. grind (answer.1 (prior.1 path)))
+
+pub kernel-deadlock-is_safe-loop-choice-bounded {𝓁} :
+    needs.kernel-deadlock-is_safe-loop-choice-bounded-goal {𝓁}
+kernel-deadlock-is_safe-loop-choice-bounded g known =
+    let s = g.P-Scratch.snap known.args.board.old in
+    grind (limit s.done s.rows)
+
+-- With no free unit of resource 0, the only possible first row is 1.
+-- If enabled, that order works; the reverse order cannot start.
+pub pair_safe : (spare : ℕ) → Sequence (pair 0 spare false false) ↔ (0 < spare)
+pair_safe spare =
+    (elim [
+       | empty done ↦ absurd (grind (done 0 grind))
+       | next i ready rest ↦ grind
+     ],
+     λ positive. next 1 grind (next 0 grind (empty grind)))
+
+pub properties-deadlock-pair-returns-clause-admitted {𝓁} :
+    needs.properties-deadlock-pair-returns-clause-admitted-goal {𝓁}
+properties-deadlock-pair-returns-clause-admitted known = grind (pair_safe known.args.spare)
+
+pub kernel-deadlock-is_safe-loop-choice-init {𝓁} :
+    needs.kernel-deadlock-is_safe-loop-choice-init-goal {𝓁}
+kernel-deadlock-is_safe-loop-choice-init g known =
+    (grind, known.pick-choice.ensures.selected, initial)
+
+-- In a prefix each selected row is credited exactly once. Taking n to
+-- be the matrix height gives the full column sum for resource r.
+pub credit_step : (s : Snapshot) (i r n : ℕ) → s.done i ≡ false →
+    credited (finish s i) r n ≡ credited s r n + cond (ltb i n) (s.held i r) 0
+credit_step s i r zero free = grind
+credit_step s i r (suc n) free = grind (credit_step s i r n free)
+
+pub balance : {s t : Snapshot} → Prefix s t → (r : ℕ) →
+    t.work r + credited s r s.rows ≡ s.work r + credited t r t.rows
+balance initial r = refl
+balance (advance {t} history i ready) r =
+    grind (balance history r, credit_step t i r t.rows ready.1)
+
+-- The live request slot is set before scanning. A refusal restores the
+-- entire snapshot, including every other request and all physical counts.
+-- The empty slot precondition applies after growing zero rows if needed.
+pub rejection : (s : Snapshot) (t id : ℕ) (enabled : Bool) (slot : Bool × ℕ) →
+    s.need t ≡ (false, 0) →
+    let trial = put s t (true, id)
+    in Reply trial enabled id slot →
+       ((slot.0 ≡ false) ↔ (enabled ≡ true × (Sequence trial → ⊥)))
+       × (slot.0 ≡ false → put trial t slot ≡ s)
+       × (slot.0 ≡ true → put trial t slot ≡ trial)
+rejection s t id enabled slot vacant response =
+    let trial = put s t (true, id) in
+    (grind,
+     λ refused.
+       let clear : (put trial t slot).need ≡ s.need = fun_ext λ i. grind in
+       rw (clear) refl,
+     λ accepted.
+       let unchanged : (put trial t slot).need ≡ trial.need = fun_ext λ i. grind in
+       rw (unchanged) refl)

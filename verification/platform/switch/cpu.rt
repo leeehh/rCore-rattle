@@ -1,0 +1,34 @@
+//! One hart. x0 is architectural zero and is not a mutable register.
+//! x4/tp is deliberately outside the saved context in trap.S.
+#[derive(Drop)]
+pub struct Cpu {
+    pub satp: u64,
+    // Separate visibility obligations for implicit walks and instruction fetch.
+    pub synced: bool,
+    pub fetched: bool,
+    pub pc: u64,
+    pub supervisor: bool,
+    pub sstatus: u64,
+    pub stvec: u64,
+    pub sepc: u64,
+    pub scause: u64,
+    pub stval: u64,
+    pub sscratch: u64,
+    pub ra: u64,
+    pub sp: u64,
+    pub gp: u64,
+    pub tp: u64,
+    pub t0: u64,
+    pub t1: u64,
+    pub t2: u64,
+    pub s0: u64,
+    pub s1: u64,
+    pub a0: u64,
+    pub a1: u64,
+    pub a2: u64,
+    pub a3: u64,
+    /// Registers a4 to a6.
+    pub a4_a6: [u64; 3],
+    pub a7: u64,
+    pub x18_x31: [u64; 14],
+}

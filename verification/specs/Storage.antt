@@ -1,0 +1,121 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from native.Bool use ltb, leb, eqb
+from std.Logic use ◌≢◌, ◌⊎◌
+
+abbrev pub Occupied : (ℕ → Bool) → ℕ → Type 0
+Occupied used end = (i : ℕ) → i < end → used i ≡ true
+
+abbrev pub Set : (ℕ → Bool) → (ℕ → Bool) → ℕ → Bool → Type 0
+Set old new pos value = (i : ℕ) → new i ≡ cond (eqb i pos) value (old i)
+
+abbrev pub Miss : (ℕ → ℕ) → ℕ → ℕ → Type 0
+Miss blocks wanted count = (i : ℕ) → i < count → blocks i ≢ wanted
+
+abbrev pub Pinned : (ℕ → Bool) → ℕ → Type 0
+Pinned busy count = (i : ℕ) → i < count → busy i ≡ true
+
+abbrev pub physical : ℕ → ℕ
+physical d = d + cond (ltb 28 d) 1 0 + cond (ltb 156 d) (1 + (d - 156 + 127) / 128) 0
+
+-- Root pointers, single-indirect entries, double-indirect pointers and leaves.
+abbrev pub Slot : Type 0
+Slot = ℕ × ℕ × ℕ
+
+abbrev pub Legal : Slot → Type 0
+Legal s =
+    (s.0 ≡ 0 × s.1 ≡ 0 × s.2 < 30) ⊎
+    (s.0 ≡ 1 × s.1 ≡ 0 × s.2 < 128) ⊎
+    (s.0 ≡ 2 × s.1 ≡ 0 × s.2 < 128) ⊎
+    (s.0 ≡ 3 × s.1 < 128 × s.2 < 128)
+
+abbrev pub rank : Slot → ℕ
+rank s = cond (eqb s.0 0) (cond (eqb s.2 29) 157 s.2)
+        (cond (eqb s.0 1) (29 + s.2)
+        (cond (eqb s.0 2) (158 + s.2 * 129)
+                          (159 + s.1 * 129 + s.2)))
+
+abbrev pub leaf : ℕ → Slot
+leaf i = cond (ltb i 28) (0, 0, i)
+        (cond (ltb i 156) (1, 0, i - 28)
+                          (3, (i - 156) / 128, (i - 156) % 128))
+
+abbrev pub bounded : ℕ → ℕ → ℕ → ℕ
+bounded size start count = cond (ltb (size - start) count) (size - start) count
+
+abbrev pub effect : ℕ → ℕ → ℕ → ℕ → ℕ
+effect watch count before source = cond (ltb watch count) source before
+
+-- Block 0 is a valid relative sector, hence the +1 in nonempty slots.
+-- Index blocks and data blocks use the same linear traversal rank.
+pub record Allocation : Type 0 where
+  pub map : ℕ → ℕ → ℕ
+  pub occupied : ℕ → Bool
+  pub owner : ℕ → ℕ × ℕ
+
+abbrev pub Valid : ℕ → Allocation → Type 0
+Valid limit s = (file index p : ℕ) → s.map file index ≡ p + 1 →
+    p < limit × s.occupied p ≡ true × s.owner p ≡ (file, index)
+
+abbrev pub bind : Allocation → ℕ → ℕ → ℕ → (ℕ → Bool) → Allocation
+bind s f r p bits = record {
+  map = λ i k. cond (eqb i f && eqb k r) (p + 1) (s.map i k);
+  occupied = bits;
+  owner = λ q. cond (eqb p q) (f, r) (s.owner q);
+}
+abbrev pub drop : Allocation → ℕ → ℕ → (ℕ → Bool) → Allocation
+drop s f r bits = record s {
+  map = λ i k. cond (eqb i f && eqb k r) 0 (s.map i k);
+  occupied = bits;
+}
+
+pub data Change (limit : ℕ) : Allocation → Allocation → Type 0 where
+  claim : (s : Allocation) (f r p : ℕ) (bits : ℕ → Bool) →
+    s.map f r ≡ 0 → r < 16670 → p < limit → Occupied s.occupied p →
+    s.occupied p ≡ false → Set s.occupied bits p true →
+    Change limit s (bind s f r p bits)
+  free : (s : Allocation) (f r p : ℕ) (bits : ℕ → Bool) →
+    s.map f r ≡ p + 1 → p < limit → s.occupied p ≡ true →
+    Set s.occupied bits p false → Change limit s (drop s f r bits)
+
+pub data Changes (limit : ℕ) : Allocation → Allocation → Type 0 where
+  done : (s : Allocation) → Changes limit s s
+  step : {s t u : Allocation} → Change limit s t → Changes limit t u → Changes limit s u
+
+-- One release per collected rank, after all IDs have been snapshotted.
+pub data Clear (limit f : ℕ) : Allocation → ℕ → ℕ → Allocation → Type 0 where
+  stop : (s : Allocation) (end : ℕ) → Clear limit f s end end s
+  unlink : (s : Allocation) (r end p : ℕ) (bits : ℕ → Bool) {t : Allocation} →
+      r < end → s.map f r ≡ p + 1 → p < limit → s.occupied p ≡ true →
+      Set s.occupied bits p false →
+      Clear limit f (drop s f r bits) (r + 1) end t →
+      Clear limit f s r end t
+
+-- A cached byte shadows the disk until synchronization. The same
+-- maintenance rules apply for every observed sector and byte.
+pub record Byte : Type 0 where
+  pub cached : Bool
+  pub dirty : Bool
+  pub disk : ℕ
+  pub latest : ℕ
+
+abbrev pub Coherent : Byte → Type 0
+Coherent s = (s.dirty ≡ true → s.cached ≡ true)
+   × (s.cached ≡ true → s.dirty ≡ false → s.disk ≡ s.latest)
+
+abbrev pub logical : Byte → ℕ
+logical s = cond s.cached s.latest s.disk
+
+pub data Maintain : Byte → Byte → Type 0 where
+  keep : (s : Byte) → Maintain s s
+  fill : (s : Byte) → s.cached ≡ false →
+     Maintain s (record s { cached = true; dirty = false; latest = s.disk; })
+  flush : (s : Byte) → s.cached ≡ true →
+     Maintain s (record s { dirty = false; disk = s.latest; })
+  evict : (s : Byte) → s.dirty ≡ false →
+     Maintain s (record s { cached = false; })
+
+pub data Maintenance : Byte → Byte → Type 0 where
+  end : (s : Byte) → Maintenance s s
+  more : {s t u : Byte} → Maintain s t → Maintenance t u → Maintenance s u

@@ -1,0 +1,72 @@
+//! Dispatch from one FIFO and compare the two live threads of a process.
+use crate::kernel::{task, timer, trap};
+use crate::platform::switch::ready::Pair;
+use crate::platform::timer::Alarm;
+
+#[total]
+pub fn fifo(first: u64, second: u64) {
+    let mut q = Pair { ids: [first, second], count: 2, selected: 0 };
+    let ok = task::fetch(&mut q);
+    prove! { ok ≡ true × q.selected ≡ first × q.count ≡ 1 × specs.switch.entry q.ids 0 ≡ second };
+    let ok = task::fetch(&mut q);
+    prove! { ok ≡ true × q.selected ≡ second × q.count ≡ 0 };
+    let ok = task::fetch(&mut q);
+    prove! { ok ≡ false × q.selected ≡ second × q.count ≡ 0 };
+}
+
+#[total]
+pub fn siblings(base: u64, a: u64, b: u64)
+    requires ordered { a < b × base + b * 12288 + 8192 ≤ 0x4000000000 }
+{
+    let l = task::stack(base, a);
+    let r = task::stack(base, b);
+    let x = trap::trap_va(a);
+    let y = trap::trap_va(b);
+    prove! { l.0 ≡ true × r.0 ≡ true × l.1 + 8192 + 4096 ≤ r.1 × y + 4096 ≤ x };
+}
+
+#[total]
+pub fn wake_at(expiry: u64, now: u64, cancelled: bool) {
+    let mut alarm = Alarm { expiry, present: !cancelled, fired: false };
+    timer::drain(&mut alarm, now);
+    prove! { alarm.fired ≡ true ↔ (cancelled ≡ false × expiry ≤ now) };
+    timer::drain(&mut alarm, 0xffff_ffff_ffff_ffff);
+    prove! { alarm.present ≡ false × (alarm.fired ≡ true ↔ cancelled ≡ false) };
+}
+
+/// The same TCB can resume once per wake. Reusing its numeric TID cannot
+/// make a stale dispatch or a late timer delivery succeed.
+#[total]
+pub fn cycle() {
+    let mut s = task::ready();
+    let first = task::dispatch(&mut s);
+    prove! { first ≡ true };
+    let enqueue = task::suspend(&mut s, true);
+    let stale = task::dispatch(&mut s);
+    let once = task::wake(&mut s);
+    let twice = task::wake(&mut s);
+    prove! { enqueue ≡ false × stale ≡ false × once ≡ true × twice ≡ false };
+    let resumed = task::dispatch(&mut s);
+    prove! { resumed ≡ true };
+    let again = task::suspend(&mut s, false);
+    prove! { again ≡ true };
+    task::retire(&mut s);
+    let late = task::wake(&mut s);
+    let run = task::dispatch(&mut s);
+    prove! { late ≡ false × run ≡ false };
+}
+
+/// The stack allocator and TID allocator are independent. The first
+/// restore must use the worker argument and its own page in this root.
+#[total]
+pub fn launch(stack_id: u64, tid: u64, base: u64, entry: u64, arg: u64, root: u64)
+    requires valid { stack_id < 3947580 × tid < 67108863 × base + tid * 12288 + 8192 ≤ 0x4000000000 }
+{
+    let bottom = task::stack(base, tid);
+    let cpu = crate::platform::switch::start(
+        stack_id, tid, entry, bottom.1 + 8192, arg, root,
+        0x8000_0000_0008_2200, 0, 0x8020_4000, 0x8020_5000,
+    );
+    prove! { cpu.supervisor ≡ false × cpu.pc ≡ entry × cpu.a0 ≡ arg × cpu.satp ≡ root };
+    prove! { cpu.sp ≡ base + tid * 12288 + 8192 × cpu.sscratch ≡ specs.switch.scratch tid };
+}

@@ -1,34 +1,72 @@
-//! index node(inode, namely file control block) layer
-//!
-//! The data struct and functions for the inode layer that service file-related system calls
-//!
-//! NOTICE: The difference between [`Inode`] and [`DiskInode`]  can be seen from their names: DiskInode in a relatively fixed location within the disk block, while Inode Is a data structure placed in memory that records file inode information.
+//! Concrete easy-fs adapters. Each mutation holds the mount lock from
+//! lookup through synchronization. Inode cache locks never nest across
+//! the directory and its children, which may share an inode block.
 use super::{
     block_cache_sync_all, get_block_cache, BlockDevice, DirEntry, DiskInode, DiskInodeType,
     EasyFileSystem, DIRENT_SZ,
 };
+use crate::verified::{directory, vfs};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use spin::{Mutex, MutexGuard};
+use spin::Mutex;
 
-/// Inode struct in memory
+struct Component<'a>(&'a [u8]);
+
+impl directory::Name for Component<'_> {
+    fn length(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn byte(&self, index: u64) -> u8 {
+        self.0[index as usize]
+    }
+}
+
+/// Accept a single UTF-8 component which fits the on-disk name field.
+pub fn valid_name(name: &str) -> bool {
+    directory::valid(&Component(name.as_bytes()))
+}
+
+struct Search<'a> {
+    root: &'a DiskInode,
+    device: &'a Arc<dyn BlockDevice>,
+    name: &'a str,
+}
+
+impl directory::Slots for Search<'_> {
+    fn length(&self) -> u64 {
+        (self.root.size as usize / DIRENT_SZ) as u64
+    }
+
+    fn entry(&self, index: u64) -> (u32, bool) {
+        let mut entry = DirEntry::empty();
+        let pos = index as usize * DIRENT_SZ;
+        assert_eq!(
+            self.root.read_at(pos, entry.as_bytes_mut(), self.device),
+            DIRENT_SZ
+        );
+        let id = entry.inode_id();
+        (id, id != 0 && entry.name() == self.name)
+    }
+}
+
+/// In-memory inode identity. Stamps belong to the mount and never
+/// change the on-disk ABI. The root (ID 0) is never released.
 pub struct Inode {
-    /// The block id of the inode
     block_id: usize,
-    /// The offset of the inode in the block
     block_offset: usize,
-    /// The file system
+    generation: u64,
     fs: Arc<Mutex<EasyFileSystem>>,
-    /// The block device
     block_device: Arc<dyn BlockDevice>,
 }
 
+fn stamp(fs: &EasyFileSystem, id: u32) -> u64 {
+    fs.generations.get(&id).copied().unwrap_or(0)
+}
+
 impl Inode {
-    /// Create a new Disk Inode
-    ///
-    /// We should not acquire efs lock here.
-    pub fn new(
+    pub(crate) fn new(
         block_id: u32,
         block_offset: usize,
         fs: Arc<Mutex<EasyFileSystem>>,
@@ -37,164 +75,339 @@ impl Inode {
         Self {
             block_id: block_id as usize,
             block_offset,
+            generation: 0,
             fs,
             block_device,
         }
     }
-    /// read the content of the disk inode on disk with 'f' function
+
+    fn child(&self, fs: &EasyFileSystem, id: u32) -> Arc<Self> {
+        let (block_id, block_offset) = fs.get_disk_inode_pos(id);
+        Arc::new(Self {
+            block_id: block_id as usize,
+            block_offset,
+            generation: stamp(fs, id),
+            fs: self.fs.clone(),
+            block_device: self.block_device.clone(),
+        })
+    }
+
+    fn id(&self, fs: &EasyFileSystem) -> u32 {
+        fs.get_disk_inode_id(self.block_id as u32, self.block_offset)
+    }
+
+    fn current(&self, fs: &EasyFileSystem) -> bool {
+        vfs::live(self.generation, stamp(fs, self.id(fs)))
+    }
+
+    /// The stamp captured at acquisition, for identity comparisons.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Whether this handle still denotes the original file.
+    pub fn is_live(&self) -> bool {
+        self.current(&self.fs.lock())
+    }
+
     fn read_disk_inode<V>(&self, f: impl FnOnce(&DiskInode) -> V) -> V {
         get_block_cache(self.block_id, Arc::clone(&self.block_device))
             .lock()
             .read(self.block_offset, f)
     }
-    /// modify the content of the disk inode on disk with 'f' function
+
     fn modify_disk_inode<V>(&self, f: impl FnOnce(&mut DiskInode) -> V) -> V {
         get_block_cache(self.block_id, Arc::clone(&self.block_device))
             .lock()
             .modify(self.block_offset, f)
     }
-    /// find the disk inode id according to the file with 'name' by search the directory entries in the disk inode with Directory type
-    fn find_inode_id(&self, name: &str, disk_inode: &DiskInode) -> Option<u32> {
-        // assert it is a directory
-        assert!(disk_inode.is_dir());
-        let file_count = (disk_inode.size as usize) / DIRENT_SZ;
-        let mut dirent = DirEntry::empty();
-        for i in 0..file_count {
-            assert_eq!(
-                disk_inode.read_at(DIRENT_SZ * i, dirent.as_bytes_mut(), &self.block_device,),
-                DIRENT_SZ,
-            );
-            if dirent.name() == name {
-                return Some(dirent.inode_id() as u32);
-            }
-        }
-        None
-    }
-    /// find the disk inode of the file with 'name'
-    pub fn find(&self, name: &str) -> Option<Arc<Inode>> {
+
+    /// Return inode ID, hard link count and directory status for a live handle.
+    pub fn try_stat(&self) -> Option<(u32, u32, bool)> {
         let fs = self.fs.lock();
-        self.read_disk_inode(|disk_inode| {
-            self.find_inode_id(name, disk_inode).map(|inode_id| {
-                let (block_id, block_offset) = fs.get_disk_inode_pos(inode_id);
-                Arc::new(Self::new(
-                    block_id,
-                    block_offset,
-                    self.fs.clone(),
-                    self.block_device.clone(),
-                ))
-            })
-        })
-    }
-    /// increase the size of file( also known as 'disk inode')
-    fn increase_size(
-        &self,
-        new_size: u32,
-        disk_inode: &mut DiskInode,
-        fs: &mut MutexGuard<EasyFileSystem>,
-    ) {
-        if new_size < disk_inode.size {
-            return;
-        }
-        let blocks_needed = disk_inode.blocks_num_needed(new_size);
-        let mut v: Vec<u32> = Vec::new();
-        for _ in 0..blocks_needed {
-            v.push(fs.alloc_data());
-        }
-        disk_inode.increase_size(new_size, v, &self.block_device);
-    }
-    /// create a file with 'name' in the root directory
-    pub fn create(&self, name: &str) -> Option<Arc<Inode>> {
-        let mut fs = self.fs.lock();
-        let op = |root_inode: &mut DiskInode| {
-            // assert it is a directory
-            assert!(root_inode.is_dir());
-            // has the file been created?
-            self.find_inode_id(name, root_inode)
-        };
-        if self.modify_disk_inode(op).is_some() {
+        if !self.current(&fs) {
             return None;
         }
-        // create a new file
-        // alloc a inode with an indirect block
-        let new_inode_id = fs.alloc_inode();
-        // initialize inode
-        let (new_inode_block_id, new_inode_block_offset) = fs.get_disk_inode_pos(new_inode_id);
-        get_block_cache(new_inode_block_id as usize, Arc::clone(&self.block_device))
-            .lock()
-            .modify(new_inode_block_offset, |new_inode: &mut DiskInode| {
-                new_inode.initialize(DiskInodeType::File);
-            });
-        self.modify_disk_inode(|root_inode| {
-            // append file in the dirent
-            let file_count = (root_inode.size as usize) / DIRENT_SZ;
-            let new_size = (file_count + 1) * DIRENT_SZ;
-            // increase size
-            self.increase_size(new_size as u32, root_inode, &mut fs);
-            // write dirent
-            let dirent = DirEntry::new(name, new_inode_id);
-            root_inode.write_at(
-                file_count * DIRENT_SZ,
-                dirent.as_bytes(),
-                &self.block_device,
-            );
-        });
-
-        let (block_id, block_offset) = fs.get_disk_inode_pos(new_inode_id);
-        block_cache_sync_all();
-        // return inode
-        Some(Arc::new(Self::new(
-            block_id,
-            block_offset,
-            self.fs.clone(),
-            self.block_device.clone(),
-        )))
-        // release efs lock automatically by compiler
+        let id = self.id(&fs);
+        let directory = self.read_disk_inode(|d| d.is_dir());
+        let links = if directory {
+            1
+        } else {
+            self.regular_links(&fs, id)
+        };
+        Some((id, links, directory))
     }
-    /// create a directory with 'name' in the root directory
-    ///
-    /// list the file names in the root directory
-    pub fn ls(&self) -> Vec<String> {
-        let _fs = self.fs.lock();
-        self.read_disk_inode(|disk_inode| {
-            let file_count = (disk_inode.size as usize) / DIRENT_SZ;
-            let mut v: Vec<String> = Vec::new();
-            for i in 0..file_count {
-                let mut dirent = DirEntry::empty();
-                assert_eq!(
-                    disk_inode.read_at(i * DIRENT_SZ, dirent.as_bytes_mut(), &self.block_device,),
-                    DIRENT_SZ,
-                );
-                v.push(String::from(dirent.name()));
-            }
-            v
+
+    /// Current byte length, checked under the same lock as generation.
+    pub fn try_size(&self) -> Option<usize> {
+        let fs = self.fs.lock();
+        self.current(&fs)
+            .then(|| self.read_disk_inode(|disk| disk.size as usize))
+    }
+
+    fn scan(&self, name: &str, vacant: bool) -> (u64, u32) {
+        self.read_disk_inode(|root| {
+            directory::scan(
+                &Search {
+                    root,
+                    device: &self.block_device,
+                    name,
+                },
+                vacant,
+            )
         })
     }
-    /// Read the content in offset position of the file into 'buf'
-    pub fn read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
-        let _fs = self.fs.lock();
-        self.read_disk_inode(|disk_inode| disk_inode.read_at(offset, buf, &self.block_device))
+
+    /// Look up a single name in the root directory.
+    pub fn find(&self, name: &str) -> Option<Arc<Inode>> {
+        let fs = self.fs.lock();
+        if self.id(&fs) != 0 || !valid_name(name) {
+            return None;
+        }
+        let (_, id) = self.scan(name, false);
+        (id != 0).then(|| self.child(&fs, id))
     }
-    /// Write the content in 'buf' into offset position of the file
-    pub fn write_at(&self, offset: usize, buf: &[u8]) -> usize {
+
+    fn increase_size(&self, new_size: u32, disk: &mut DiskInode, fs: &mut EasyFileSystem) {
+        if new_size <= disk.size {
+            return;
+        }
+        let blocks = (0..disk.blocks_num_needed(new_size))
+            .map(|_| fs.alloc_data())
+            .collect();
+        disk.increase_size(new_size, blocks, &self.block_device);
+    }
+
+    fn regular_links(&self, fs: &EasyFileSystem, id: u32) -> u32 {
+        if id == 0 {
+            return 0;
+        }
+        // The reference inode has no nlink field. Directory entries are
+        // the authority, including after opening an existing disk image.
+        let (block, offset) = fs.get_disk_inode_pos(0);
+        get_block_cache(block as usize, self.block_device.clone())
+            .lock()
+            .read(offset, |root: &DiskInode| {
+                let slots = Search {
+                    root,
+                    device: &self.block_device,
+                    name: "",
+                };
+                use crate::verified::directory::Slots;
+                (0..slots.length())
+                    .filter(|i| slots.entry(*i).0 == id)
+                    .count() as u32
+            })
+    }
+
+    /// Create a regular file if the name is absent.
+    pub fn create(&self, name: &str) -> Option<Arc<Inode>> {
         let mut fs = self.fs.lock();
-        let size = self.modify_disk_inode(|disk_inode| {
-            self.increase_size((offset + buf.len()) as u32, disk_inode, &mut fs);
-            disk_inode.write_at(offset, buf, &self.block_device)
+        if self.id(&fs) != 0 || !valid_name(name) {
+            return None;
+        }
+        let exists = self.scan(name, false).1 != 0;
+        let slot = self.scan(name, true).0;
+        let mut tx = Edit {
+            dir: self,
+            fs: &mut fs,
+            name,
+        };
+        let id = vfs::add(&mut tx, true, exists, slot, 0, 0);
+        (id != 0).then(|| self.child(&fs, id))
+    }
+
+    /// Link a new name to an existing file without allocating another inode.
+    pub fn link(&self, old: &str, name: &str) -> Option<()> {
+        let mut fs = self.fs.lock();
+        if self.id(&fs) != 0 || !valid_name(old) || !valid_name(name) {
+            return None;
+        }
+        let id = self.scan(old, false).1;
+        let links = self.regular_links(&fs, id);
+        let exists = self.scan(name, false).1 != 0;
+        let slot = self.scan(name, true).0;
+        let mut tx = Edit {
+            dir: self,
+            fs: &mut fs,
+            name,
+        };
+        (vfs::add(&mut tx, false, exists, slot, id, links) != 0).then_some(())
+    }
+
+    /// Remove one name. Last unlink retires all handles before recycling.
+    pub fn unlink(&self, name: &str) -> Option<()> {
+        let mut fs = self.fs.lock();
+        if self.id(&fs) != 0 || !valid_name(name) {
+            return None;
+        }
+        let (slot, id) = self.scan(name, false);
+        let links = self.regular_links(&fs, id);
+        let generation = stamp(&fs, id);
+        let mut tx = Edit {
+            dir: self,
+            fs: &mut fs,
+            name,
+        };
+        vfs::remove(&mut tx, slot, id, links, generation).then_some(())
+    }
+
+    /// Enumerate active entries in disk order.
+    pub fn ls(&self) -> Vec<String> {
+        let fs = self.fs.lock();
+        if self.id(&fs) != 0 {
+            return Vec::new();
+        }
+        self.read_disk_inode(|disk| {
+            let mut result = Vec::new();
+            let mut entry = DirEntry::empty();
+            for offset in (0..disk.size as usize).step_by(DIRENT_SZ) {
+                assert_eq!(
+                    disk.read_at(offset, entry.as_bytes_mut(), &self.block_device),
+                    DIRENT_SZ
+                );
+                if entry.inode_id() != 0 {
+                    result.push(String::from(entry.name()));
+                }
+            }
+            result
+        })
+    }
+
+    /// Read only if the original inode is still allocated.
+    pub fn try_read_at(&self, offset: usize, buf: &mut [u8]) -> Option<usize> {
+        let fs = self.fs.lock();
+        if !self.current(&fs) {
+            return None;
+        }
+        offset.checked_add(buf.len())?;
+        Some(self.read_disk_inode(|disk| disk.read_at(offset, buf, &self.block_device)))
+    }
+
+    /// Host-side read with the original length-only API.
+    pub fn read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
+        self.try_read_at(offset, buf).expect("invalid read")
+    }
+
+    /// Reject stale handles and oversized requests before changing the file.
+    pub fn try_write_at(&self, offset: usize, buf: &[u8]) -> Option<usize> {
+        let mut fs = self.fs.lock();
+        if self.id(&fs) == 0 || !self.current(&fs) {
+            return None;
+        }
+        if buf.is_empty() {
+            return Some(0);
+        }
+        let (fits, end) = vfs::end(offset as u64, buf.len() as u64);
+        if !fits {
+            return None;
+        }
+        let size = self.modify_disk_inode(|disk| {
+            self.increase_size(end as u32, disk, &mut fs);
+            disk.write_at(offset, buf, &self.block_device)
         });
         block_cache_sync_all();
-        size
+        Some(size)
     }
-    /// Set the file(disk inode) length to zero, delloc all data blocks of the file.
+
+    /// Host-side write for the filesystem packer.
+    pub fn write_at(&self, offset: usize, buf: &[u8]) -> usize {
+        self.try_write_at(offset, buf).expect("invalid write")
+    }
+
+    /// Truncate in place. This preserves the file identity and all its names.
     pub fn clear(&self) {
         let mut fs = self.fs.lock();
-        self.modify_disk_inode(|disk_inode| {
-            let size = disk_inode.size;
-            let data_blocks_dealloc = disk_inode.clear_size(&self.block_device);
-            assert!(data_blocks_dealloc.len() == DiskInode::total_blocks(size) as usize);
-            for data_block in data_blocks_dealloc.into_iter() {
-                fs.dealloc_data(data_block);
-            }
+        if self.id(&fs) == 0 || !self.current(&fs) {
+            return;
+        }
+        self.modify_disk_inode(|disk| self.clear_inode_data(disk, &mut fs));
+        block_cache_sync_all();
+    }
+
+    fn clear_inode_data(&self, disk: &mut DiskInode, fs: &mut EasyFileSystem) {
+        let expected = DiskInode::total_blocks(disk.size);
+        let blocks = disk.clear_size(&self.block_device);
+        assert_eq!(blocks.len(), expected as usize);
+        for block in blocks {
+            fs.dealloc_data(block);
+        }
+    }
+}
+
+struct Edit<'a> {
+    dir: &'a Inode,
+    fs: &'a mut EasyFileSystem,
+    name: &'a str,
+}
+
+impl vfs::Addition for Edit<'_> {
+    fn initialize(&mut self) -> u32 {
+        let id = self.fs.alloc_inode();
+        let (block, offset) = self.fs.get_disk_inode_pos(id);
+        get_block_cache(block as usize, self.dir.block_device.clone())
+            .lock()
+            .modify(offset, |disk: &mut DiskInode| {
+                disk.initialize(DiskInodeType::File)
+            });
+        id
+    }
+
+    fn insert(&mut self, index: u64, id: u32) {
+        let offset = index as usize * DIRENT_SZ;
+        let entry = DirEntry::new(self.name, id);
+        self.dir.modify_disk_inode(|root| {
+            self.dir
+                .increase_size((offset + DIRENT_SZ) as u32, root, self.fs);
+            assert_eq!(
+                root.write_at(offset, entry.as_bytes(), &self.dir.block_device),
+                DIRENT_SZ
+            );
         });
+    }
+
+    fn increment(&mut self, id: u32, count: u32) {
+        assert_eq!(self.dir.regular_links(self.fs, id), count);
+    }
+
+    fn sync(&mut self) {
+        block_cache_sync_all();
+    }
+}
+
+impl vfs::Removal for Edit<'_> {
+    fn erase(&mut self, index: u64) {
+        let offset = index as usize * DIRENT_SZ;
+        self.dir.modify_disk_inode(|root| {
+            assert_eq!(
+                root.write_at(offset, DirEntry::empty().as_bytes(), &self.dir.block_device),
+                DIRENT_SZ
+            );
+        });
+    }
+
+    fn decrement(&mut self, id: u32, count: u32) {
+        assert_eq!(self.dir.regular_links(self.fs, id), count);
+    }
+
+    fn retire(&mut self, id: u32, next: u64) {
+        self.fs.generations.insert(id, next);
+    }
+
+    fn clear(&mut self, id: u32) {
+        let (block, offset) = self.fs.get_disk_inode_pos(id);
+        get_block_cache(block as usize, self.dir.block_device.clone())
+            .lock()
+            .modify(offset, |disk: &mut DiskInode| {
+                self.dir.clear_inode_data(disk, self.fs)
+            });
+    }
+
+    fn free(&mut self, id: u32) {
+        self.fs.dealloc_inode(id);
+    }
+
+    fn sync(&mut self) {
         block_cache_sync_all();
     }
 }

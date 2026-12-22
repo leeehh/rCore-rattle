@@ -1,0 +1,237 @@
+from std.List use List
+from native.List use get_or
+from Rattle.rcore.specs.Walk use Words, lookup, ppn
+from std.Logic use ◌≢◌
+
+from Rattle.rcore.specs.Hart use Context, Cpu, TrapContext, Owns
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from native.Bool use eqb, ltb
+from Prim.Native.Nat use ℕ, bit_and, ◌^◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌*◌, ◌/◌
+from std.Path use ◌≡◌
+
+-- Only the head of the FIFO can be dispatched.
+abbrev pub First : ℕ → ℕ → Type 0
+First n k = (k < n) × (k ≡ 0)
+
+-- Snapshot of the protected mappings at a user/kernel boundary.
+-- token and trap_ppn are read from TCBs. words and owner come from the
+-- page-table and frame allocator models, independently of those TCBs.
+pub record Spaces : Type 0 where
+  pub words : Words
+  -- Logical thread keys have a local TID and belong to an image.
+  -- Threads of one image share the PCB's root but have separate Trap pages.
+  pub tid : ℕ → ℕ
+  pub image : ℕ → ℕ
+  pub token : ℕ → ℕ
+  pub trap_ppn : ℕ → ℕ
+  pub owner : ℕ → ℕ
+  pub stack : ℕ → ℕ
+  pub boot : ℕ
+  pub bridge : ℕ
+  pub kernel : ℕ
+  pub handler : ℕ
+
+abbrev pub trampoline : ℕ
+trampoline = 0xffff_ffff_ffff_f000
+
+abbrev pub scratch : ℕ → ℕ
+scratch tid = 0xffff_ffff_ffff_e000 - tid * 4096
+
+abbrev pub root : ℕ → ℕ
+root satp = bit_and satp 0xfff_ffff_ffff
+
+abbrev pub leaf : Spaces → ℕ → ℕ → Bool × ℕ
+leaf m satp va = lookup m.words (root satp) va
+
+-- Only V/R/W/X/U are compared here. A and D may be set by hardware.
+abbrev pub Mapped : Spaces → ℕ → ℕ → ℕ → ℕ → Type 0
+Mapped m satp va page flags =
+    ((leaf m satp va).0 ≡ true)
+  × (ppn (leaf m satp va).1 ≡ page)
+  × (bit_and (leaf m satp va).1 31 ≡ flags)
+
+-- Keys are thread incarnations, fresh at creation and at exec. Neither
+-- a recycled PID nor a recycled kernel stack reactivates a retired key.
+-- mode = 0 (fresh), 1 (runnable), or 2 (left by exec or exit).
+pub record State : Type 0 where
+  pub mode : ℕ → ℕ
+  -- 0 means no outstanding wait. A nonzero ticket identifies the
+  -- object, wait kind and registration, even across slot reuse.
+  pub ticket : ℕ → ℕ
+  pub running : Bool
+  pub current : ℕ
+  pub saved : ℕ → Context
+  pub idle : Context
+  pub loaded : Context
+
+abbrev pub Live : State → ℕ → Type 0
+Live s i = s.mode i ≡ 1
+
+abbrev pub Ready : State → ℕ → Type 0
+Ready s i = Live s i × (s.ticket i ≡ 0) × (s.running ≡ true → i ≢ s.current)
+
+-- The boot stack is in the kernel's direct map. Every process stack
+-- lives in the upper canonical half, regardless of its PID.
+abbrev pub Boot : Spaces → Context → Type 0
+Boot m c = (m.boot ≤ c.sp) × (c.sp ≤ m.boot + 65536) × (c.sp < 0x4000000000)
+
+abbrev pub Stable : Spaces → State → Type 0
+Stable m s =
+    ((i : ℕ) → Live s i → (m.stack i < 3947580) × Owns trampoline (m.stack i) (s.saved i))
+  × ((i j : ℕ) → Live s i → Live s j → m.stack i ≡ m.stack j → i ≡ j)
+  × (s.running ≡ true → Live s s.current × Owns trampoline (m.stack s.current) s.loaded)
+  × Boot m s.idle
+  × (s.running ≡ false → s.loaded ≡ s.idle)
+
+abbrev pub cold : Context → State
+cold c = record { mode = λ _. 0; ticket = λ _. 0; running = false; current = 0; saved = λ _. c; idle = c; loaded = c; }
+
+-- Observation of the ordered run queue at fetch time. Representing it with
+-- functions lets the length and identities vary freely.
+pub record Queue : Type 0 where
+  pub count : ℕ
+  pub at : ℕ → ℕ
+
+abbrev pub Enumerates : State → Queue → Type 0
+Enumerates s q =
+    ((j : ℕ) → j < q.count → Ready s (q.at j))
+  × ((j k : ℕ) → j < q.count → k < q.count → q.at j ≡ q.at k → j ≡ k)
+  × ((i : ℕ) → Ready s i → ((j : ℕ) × (j < q.count) × (q.at j ≡ i)))
+
+abbrev pub admit : State → ℕ → Context → State
+admit s i c = record s {
+    mode = λ j. cond (eqb i j) 1 (s.mode j);
+    ticket = λ j. cond (eqb i j) 0 (s.ticket j);
+    saved = λ j. cond (eqb i j) c (s.saved j);
+}
+
+abbrev pub replace : State → ℕ → State
+replace s i = record s {
+    mode = λ j. cond (eqb i j) 1 (cond (eqb s.current j) 2 (s.mode j));
+    ticket = λ j. cond (eqb i j) 0 (s.ticket j);
+    saved = λ j. cond (eqb i j) s.loaded (s.saved j);
+    current = i;
+}
+
+-- Release stores all fourteen words before switching back to the idle
+-- continuation. On exit the destination of the stores is a disposable slot.
+abbrev pub suspend : State → Context → State
+suspend s c = record s {
+    running = false; loaded = s.idle;
+    ticket = λ j. cond (eqb s.current j) 0 (s.ticket j);
+    saved = λ j. cond (eqb s.current j) c (s.saved j);
+}
+abbrev pub finish : State → State
+finish s = record s {
+    running = false; loaded = s.idle;
+    mode = λ j. cond (eqb s.current j) 2 (s.mode j);
+}
+abbrev pub asleep : State → Context → ℕ → State
+asleep s c token = record (suspend s c) {
+    ticket = λ j. cond (eqb s.current j) token (s.ticket j);
+}
+abbrev pub wake : State → ℕ → State
+wake s i = record s { ticket = λ j. cond (eqb i j) 0 (s.ticket j); }
+abbrev pub cancel : State → ℕ → State
+cancel s i = record (wake s i) {
+    mode = λ j. cond (eqb i j) 2 (s.mode j);
+}
+abbrev pub dispatch : State → ℕ → Context → State
+dispatch s i boot = record s {
+    running = true; current = i; idle = boot; loaded = s.saved i;
+}
+
+-- Stacks and the boot bound are fixed for each image, while the page-table
+-- words and trap ownership in Spaces are only observed at the final boundary.
+pub data Step (m : Spaces) : State → State → Type 0 where
+  publish : (s : State) (i : ℕ) (c : Context) → s.mode i ≡ 0 →
+    (m.stack i < 3947580) → Owns trampoline (m.stack i) c →
+    ((j : ℕ) → Live s j → m.stack j ≢ m.stack i) → Step m s (admit s i c)
+  exec : (s : State) (i : ℕ) → s.running ≡ true → s.mode i ≡ 0 →
+    m.stack i ≡ m.stack s.current → Step m s (replace s i)
+  park : (s : State) (c : Context) → s.running ≡ true →
+    Owns trampoline (m.stack s.current) c → Step m s (suspend s c)
+  block : (s : State) (c : Context) (ticket : ℕ) → s.running ≡ true →
+    Owns trampoline (m.stack s.current) c → 0 < ticket → s.ticket s.current ≡ 0 →
+    Step m s (asleep s c ticket)
+  notify : (s : State) (i ticket : ℕ) → Live s i → 0 < ticket → s.ticket i ≡ ticket →
+    (s.running ≡ true → i ≢ s.current) → Step m s (wake s i)
+  discard : (s : State) (i : ℕ) → Live s i → (s.running ≡ true → i ≢ s.current) →
+    Step m s (cancel s i)
+  exit : (s : State) → s.running ≡ true → Step m s (finish s)
+  fetch : (s : State) (q : Queue) (j : ℕ) (boot : Context) → s.running ≡ false →
+    Enumerates s q → First q.count j → Boot m boot → Step m s (dispatch s (q.at j) boot)
+  empty : (s : State) (q : Queue) → s.running ≡ false →
+    Enumerates s q → q.count ≡ 0 → Step m s s
+
+pub data Switches (m : Spaces) : State → State → Type 0 where
+  stay : (s : State) → Switches m s s
+  advance : {a b c : State} → Step m a b → Switches m b c → Switches m a c
+
+abbrev pub Protected : Spaces → State → Type 0
+Protected m s =
+    Mapped m m.kernel trampoline m.bridge 11
+  × ((i : ℕ) → Live s i →
+       (m.token i ≢ m.kernel)
+     × (m.token i ≡ 0x8000_0000_0000_0000 + root (m.token i))
+     × Mapped m (m.token i) trampoline m.bridge 11
+     × (m.tid i < 67108863)
+     × Mapped m (m.token i) (scratch (m.tid i)) (m.trap_ppn i) 7
+     × (m.owner (m.trap_ppn i) ≡ i))
+
+-- At a stable boundary the CPU itself determines the owner. The lookup
+-- is performed under its active satp. No kernel-root assumption at scratch.
+abbrev pub UserOwner : Spaces → ℕ → Cpu → Type 0
+UserOwner m i h =
+    (h.supervisor ≡ false) × (h.synced ≡ true) × (h.fetched ≡ true)
+  × (h.stvec ≡ trampoline) × (h.sscratch ≡ scratch (m.tid i))
+  × (h.satp ≡ m.token i)
+  × Mapped m h.satp h.stvec m.bridge 11
+  × Mapped m h.satp h.sscratch (m.trap_ppn i) 7
+  × (m.owner (ppn (leaf m h.satp h.sscratch).1) ≡ i)
+
+-- The frame is addressed through the PPN from the TCB (kernel direct map).
+abbrev pub Metadata : Spaces → ℕ → TrapContext → Type 0
+Metadata m i f =
+    (f.kernel_satp ≡ m.kernel)
+  × (f.kernel_sp + m.stack i * 69632 ≡ trampoline)
+  × (f.trap_handler ≡ m.handler)
+
+abbrev pub MatchPte : Words → ℕ → ℕ → ℕ → ℕ → Type 0
+MatchPte w satp va page flags =
+    let p = lookup w (root satp) va
+    in (p.0 ≡ true) × (p.1 < 2 ^ 54) × (ppn p.1 ≡ page) × (bit_and p.1 31 ≡ flags)
+
+-- Exactly the three translations used while switching roots. No limit
+-- on A/D changes. The two roots agree only on the trampoline page.
+abbrev pub Gate : Words → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Gate w user kernel page bridge tid =
+    (tid < 67108863) × (user ≢ kernel)
+  × (user ≡ 0x8000_0000_0000_0000 + root user)
+  × (kernel ≡ 0x8000_0000_0000_0000 + root kernel)
+  × MatchPte w user (scratch tid) page 7
+  × MatchPte w user trampoline bridge 11
+  × MatchPte w kernel trampoline bridge 11
+
+-- Sparse Sv39 sample: two threads share user root 1 and the kernel uses
+-- root 4. Both roots map the trampoline to page 8. Only root 1 has the
+-- two per-thread pages, immediately below it.
+abbrev pub example : ℕ → ℕ → Words
+example first second page index =
+    cond (eqb page 1 && eqb index 511) 2049
+   (cond (eqb page 2 && eqb index 511) 3073
+   (cond (eqb page 4 && eqb index 511) 5121
+   (cond (eqb page 5 && eqb index 511) 6145
+   (cond (eqb page 3 && eqb index 511) 8203
+   (cond (eqb page 6 && eqb index 511) 8203
+   (cond (eqb page 3 && eqb index 510) first
+   (cond (eqb page 3 && eqb index 509) second 0)))))))
+
+abbrev pub rank : ℕ → ℕ → ℕ
+rank k j = cond (ltb j k) j (j + 1)
+
+abbrev pub Removed : ℕ → ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Removed k n old new = (j : ℕ) → j < n → new j ≡ old (rank k j)
+
+abbrev pub entry : List ℕ → ℕ → ℕ
+entry xs i = get_or xs i 0

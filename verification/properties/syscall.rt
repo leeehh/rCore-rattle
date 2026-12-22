@@ -1,0 +1,41 @@
+use crate::kernel::syscall;
+use crate::platform::sbi::Input;
+use crate::platform::walk::{Byte, Pair};
+
+#[total]
+pub fn wait_status(address:u64, value:u8, code:u32) {
+    let mut b = Byte {address, value, sample:0, us:0};
+    let denied = Pair {first:0x2017, second:0x5013};
+    let failed = syscall::write_exit(&denied,&mut b,1,4094,code);
+    prove! { failed ≡ false × b.value ≡ value };
+    let allowed = Pair {first:0x2017, second:0x5017};
+    let success = syscall::write_exit(&allowed,&mut b,1,4094,code);
+    prove! { success ≡ true × b.value ≡ specs.syscall.status_byte (true,0x8ffe,2,0x14000) code address value };
+}
+
+#[total]
+pub fn read_retry(value:u8,event:u8) {
+    let mut b = Byte {address:0x14000, value, sample:0, us:0};
+    let tree = Pair {first:0x2017, second:0x5017};
+    let mut empty = Input {available:false, byte:0};
+    let again = crate::kernel::fs::stdio::input(&tree,&mut b,1,4096,&mut empty);
+    prove! { again ≡ 0 × b.value ≡ value };
+    let mut arrived = Input {available:true, byte:event};
+    let ro = Pair {first:0x2017, second:0x5013};
+    let bad = crate::kernel::fs::stdio::input(&ro,&mut b,1,4096,&mut arrived);
+    prove! { bad ≡ 0xffff_ffff_ffff_ffff × arrived.available ≡ true × b.value ≡ value };
+    let ok = crate::kernel::fs::stdio::input(&tree,&mut b,1,4096,&mut arrived);
+    prove! { ok ≡ 1 × b.value ≡ event × arrived.available ≡ false };
+}
+
+/// A fault is synchronous. The saved PC stays on the faulting instruction,
+/// and without an installed handler the Trap exit uses its signal number.
+#[total]
+pub fn synchronous(cx: &mut crate::kernel::trap::TrapContext, cause: u64) -> u64
+    requires event { (specs.hart.action cause ≡ 2) ⊎ (specs.hart.action cause ≡ 3) }
+    ensures code { result ≡ cond (eqb cause 2) 4 11 }
+    ensures same { cx.new ≡ cx.old }
+{
+    let action = crate::kernel::trap::dispatch(cx, cause);
+    syscall::fault_number(action)
+}

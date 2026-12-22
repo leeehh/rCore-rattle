@@ -1,0 +1,107 @@
+//! Timing projection for one hart. Pending and delivery are different events.
+//! Model elapsed ticks between two observations, including time in firmware.
+
+#[derive(Drop)]
+pub struct Timer {
+    pub ticks: u64,
+    pub span: u64,
+    pub deadline: u64,
+    pub enabled: bool,
+    pub pending: bool,
+    pub armed: bool,
+    ghost positive: { 0 < span },
+}
+
+impl Timer {
+    #[total]
+    pub fn new(ticks: u64, span: u64, pending: bool) -> Timer
+        requires { 0 < span }
+        ensures boot { result.enabled ≡ false × result.armed ≡ false × result.pending ≡ pending }
+        ensures units { result.ticks ≡ ticks × result.span ≡ span }
+    {
+        Timer { ticks, span, deadline: 0, enabled: false, pending, armed: false }
+    }
+
+    #[total]
+    pub fn advance(&mut self, delta: u64)
+        requires { self.old.ticks + delta < 2 ^ 64 }
+        ensures time { self.new.ticks ≡ self.old.ticks + delta }
+        ensures control { self.new.armed ≡ self.old.armed × self.new.enabled ≡ self.old.enabled }
+        ensures source { self.new.deadline ≡ self.old.deadline × self.new.span ≡ self.old.span }
+        ensures expiry {
+            self.new.pending ≡ cond (self.old.armed && leb self.old.deadline (self.old.ticks + delta)) true self.old.pending
+        }
+    {
+        self.ticks = self.ticks + delta;
+        if self.armed && self.ticks >= self.deadline {
+            self.pending = true;
+        }
+    }
+}
+
+/// S-timer interrupts are delegated. SIE gates S-mode, not U-mode.
+#[total]
+pub fn eligible(timer: &Timer, supervisor: bool, status: u64) -> bool
+    ensures deliver {
+        (result ≡ true) ↔ ((timer.now.enabled ≡ true) × (timer.now.pending ≡ true)
+            × ((supervisor ≡ false) ⊎ (bit_and status 2 ≡ 2)))
+    }
+{
+    timer.enabled && timer.pending && (!supervisor || status & 2 == 2)
+}
+
+impl crate::hal::timer::Clock for Timer {
+    ghost enabled = { λ t. t.enabled };
+    ghost ticks = { λ t. t.ticks };
+    ghost period = { λ t. t.span };
+    ghost deadline = { λ t. t.deadline };
+    ghost pending = { λ t. t.pending };
+    ghost armed = { λ t. t.armed };
+
+    #[total]
+    fn enable(&mut self) {
+        self.enabled = true;
+    }
+    #[total]
+    fn interval(&self) -> u64 {
+        self.span
+    }
+    #[total]
+    fn sample(&self) -> u64 {
+        self.ticks
+    }
+    #[total]
+    fn set(&mut self, at: u64) {
+        self.deadline = at;
+        self.armed = true;
+        self.pending = false;
+    }
+}
+
+/// One observed registration. The shared loop is parametric in heap size.
+#[derive(Drop)]
+pub struct Alarm {
+    pub expiry: u64,
+    pub present: bool,
+    pub fired: bool,
+    ghost once: { present ≡ true → fired ≡ false },
+}
+impl crate::hal::timer::Alarms for Alarm {
+    ghost count = { λ a. cond a.present 1 0 };
+    ghost first = { λ a. a.expiry };
+    ghost expiry = { λ a. a.expiry };
+    ghost present = { λ a. a.present };
+    ghost delivered = { λ a. cond a.fired 1 0 };
+
+    #[total]
+    fn len(&self) -> u64 { if self.present { 1 } else { 0 } }
+
+    #[total]
+    fn earliest(&self) -> u64 { self.expiry }
+
+    #[total]
+    fn wake_first(&mut self) {
+        self.present = false;
+        self.fired = true;
+    }
+}

@@ -1,0 +1,117 @@
+from native.Bool use eqb, leb, ltb
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌/◌, ◌%◌, ◌*◌
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌
+
+-- Three identity-mapped BSS pages. Page zero holds the descriptor
+-- table and avail ring. The device owns the used ring on page one.
+-- Request, status and payload occupy disjoint spans of page two.
+abbrev pub Arena : ℕ → Type 0
+Arena base = (0x80200000 ≤ base) × (base + 12288 ≤ 0x88000000) × (base % 4096 ≡ 0)
+
+-- The observer follows an arbitrary sector at one arbitrary byte offset.
+-- 'other' is the reply at that offset when a different sector is read.
+pub record Sample : Type 0 where
+  pub capacity : ℕ
+  pub watch : ℕ
+  pub disk : ℕ
+  pub host : ℕ
+  pub dma : ℕ
+  pub stage : ℕ
+  pub sector : ℕ
+  pub writing : Bool
+
+abbrev pub post : Sample → ℕ → Bool → Sample
+post s b w = record s {
+    stage = 1; sector = b; writing = w;
+    dma = cond w s.host s.dma;
+}
+
+abbrev pub finish : Sample → ℕ → Sample
+finish s other = record s {
+    stage = 2;
+    disk = cond (s.writing && eqb s.watch s.sector) s.dma s.disk;
+    dma = cond s.writing s.dma (cond (eqb s.watch s.sector) s.disk other);
+}
+
+abbrev pub consume : Sample → Sample
+consume s = record s { stage = 0; host = cond s.writing s.host s.dma; }
+
+abbrev pub Allowed : Sample → ℕ → ℕ → Type 0
+Allowed s b n = (s.stage ≡ 0) × (b < s.capacity) × (n ≡ 512)
+
+
+-- The byte observer in the Rust contract is a projection of a whole disk.
+-- 'external' tracks ONLY the writes performed by DMA, without conflating
+-- them with writes the CPU performs while staging a subsequent request.
+abbrev pub Bytes : Type 0
+Bytes = ℕ → ℕ
+
+pub record DeviceState : Type 0 where
+  pub capacity : ℕ
+  pub disk : ℕ → Bytes
+  pub host : Bytes
+  pub dma : Bytes
+  pub external : Bytes
+  pub cursor : ℕ
+  pub stage : ℕ
+  pub sector : ℕ
+  pub writing : Bool
+
+abbrev pub sample : DeviceState → ℕ → ℕ → Sample
+sample s watch off = record {
+    capacity = s.capacity; watch = watch; disk = s.disk watch off; host = s.host off;
+    dma = s.dma off; stage = s.stage; sector = s.sector; writing = s.writing;
+}
+
+abbrev pub prepare : DeviceState → ℕ → Bool → DeviceState
+prepare s b w = record s {
+    stage = 1; sector = b; writing = w;
+    dma = cond w s.host s.dma;
+}
+
+abbrev pub span : ℕ → ℕ → ℕ → Bool
+span base len a = leb base a && ltb a (base + len)
+
+-- Only used.idx, the next used element, status and (for IN) payload can
+-- be written by the device. The descriptor table and header are read-only.
+abbrev pub writable : ℕ → DeviceState → ℕ → Bool
+writable base s a =
+    span (base + 4098) 2 a
+    || span (base + 4100 + 8 * (s.cursor % 16)) 8 a
+    || eqb a (base + 8208)
+    || (cond s.writing false (span (base + 8704) 512 a))
+
+abbrev pub complete : ℕ → DeviceState → Bytes → DeviceState
+complete base s response = record s {
+    stage = 2;
+    disk = λ b k. cond (s.writing && eqb s.sector b && ltb k 512) (s.dma k) (s.disk b k);
+    dma = cond s.writing s.dma (s.disk s.sector);
+    external = λ a. cond (writable base s a) (response a) (s.external a);
+}
+
+abbrev pub retire : DeviceState → DeviceState
+retire s = record s {
+    stage = 0; host = cond s.writing s.host s.dma;
+    cursor = (s.cursor + 1) % 65536;
+}
+
+abbrev pub WellFormed : DeviceState → Type 0
+WellFormed s = s.stage ≤ 2 × s.cursor < 65536 × (0 < s.stage → s.sector < s.capacity)
+
+-- Legacy virtio provides a successful reply (head = status = 0) to the
+-- only chain in flight. A late or corrupt reply cannot authorize consume.
+pub data DeviceStep (base : ℕ) : DeviceState → DeviceState → Type 0 where
+  submit : (s : DeviceState) (b : ℕ) (w : Bool) → s.stage ≡ 0 → b < s.capacity →
+    DeviceStep base s (prepare s b w)
+  reply : (s : DeviceState) (response : Bytes) (used head status : ℕ) →
+    s.stage ≡ 1 → used ≡ (s.cursor + 1) % 65536 → head ≡ 0 → status ≡ 0 →
+    DeviceStep base s (complete base s response)
+  release : (s : DeviceState) → s.stage ≡ 2 → DeviceStep base s (retire s)
+  client : (s : DeviceState) (buf : Bytes) → s.stage ≡ 0 →
+    DeviceStep base s (record s { host = buf; })
+
+pub data DeviceSteps (base : ℕ) : DeviceState → DeviceState → Type 0 where
+  empty : (s : DeviceState) → DeviceSteps base s s
+  more : {s t u : DeviceState} → DeviceStep base s t →
+    DeviceSteps base t u → DeviceSteps base s u

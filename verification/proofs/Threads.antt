@@ -1,0 +1,130 @@
+-- S8. Thread identities include their lifetime. All queue and ownership
+-- observations use this key, including when a numeric TID has been reused.
+from Rattle.rcore.specs.Switch use
+    Spaces, State, Queue, Live, Ready, Stable, Step, Switches, Enumerates, Removed,
+    publish, exec, park, block, notify, discard, exit, fetch, empty,
+    stay, advance, dispatch, cancel, wake, asleep, suspend, rank, trampoline
+from Rattle.rcore.specs.Hart use Context, Owns
+from Rattle.rcore.specs.Sync use Lock, Sem, Valid, Balanced, LockSteps, SemSteps,
+    Exclusive, transfer, Popped, Queue as WaitQueue
+from Rattle.rcore.crate.proofs.Switch use
+    Appended, after_fetch, after_block, after_wake, after_yield, after_exit,
+    after_exec, after_birth, preservation, unique_execution, Waiting, preserved
+from Rattle.rcore.crate.proofs.Sync use invariant, balance, handoff
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from native.Bool use ltb
+from std.Bool use cond, true, false
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl
+
+-- Cancelling a blocked sibling leaves the FIFO alone. A ready sibling
+-- is removed by identity and all later ranks shift left by exactly one.
+abbrev pub Erase : State → ℕ → Queue → Queue → Type 0
+Erase s i q r = (0 < s.ticket i × r ≡ q)
+    ⊎ ((j : ℕ) × (j < q.count) × (q.at j ≡ i)
+        × (r.count + 1 ≡ q.count) × Removed j r.count q.at r.at)
+
+pub cancelled : {s : State} {q r : Queue} {i : ℕ} →
+    Enumerates s q → Erase s i q r → Enumerates (cancel s i) r
+cancelled {s} {q} {r} {i} all (inl (wait, same)) =
+    (λ j bound. grind (all.0 j), λ j k a b eq. grind (all.1 j k),
+     λ j ready. let (k, inside, found) = all.2 j grind in (k, grind, grind))
+cancelled {s} {q} {r} {i} all (inr (k, bound, hit, size, moved)) =
+    (λ j inside. grind (moved j inside, all.0 (rank k j), all.1 (rank k j) k),
+     λ j n a b same. grind (moved j a, moved n b, all.1 (rank k j) (rank k n)),
+     λ x ready.
+        let (j, valid, at) = all.2 x grind in
+        let to = cond (ltb j k) j (j - 1) in
+        (to, grind, grind (moved to)))
+
+-- Raw queue effects only. These premises never assume the next queue
+-- already represents all runnable threads or is duplicate-free.
+pub Effect : {m : Spaces} {a b : State} → Step m a b → Queue → Queue → Type 0
+Effect (publish s i c fresh bound owner separate) q r = Appended q i r
+Effect (exec s i active fresh stack) q r = q ≡ r
+Effect (park s c active own) q r = Appended q s.current r
+Effect (block s c token active own pos free) q r = q ≡ r
+Effect (notify s i token alive pos found other) q r = Appended q i r
+Effect (discard s i alive other) q r = Erase s i q r
+Effect (exit s active) q r = q ≡ r
+Effect (fetch s t j boot idle queue first stack) q r =
+    (q ≡ t) × (r.count + 1 ≡ t.count) × Removed j r.count t.at r.at
+Effect (empty s t idle queue none) q r = (q ≡ t) × (q ≡ r)
+
+abbrev pub Sound : Spaces → State → Queue → Type 0
+Sound m s q = Stable m s × Enumerates s q × (s.running ≡ true → s.ticket s.current ≡ 0)
+
+pub requeue : {m : Spaces} {s t : State} {q r : Queue} →
+    Sound m s q → (one : Step m s t) → Effect one q r →
+    Enumerates t r × (t.running ≡ true → t.ticket t.current ≡ 0)
+unfolding Effect
+requeue {q = q} {r = r} (ok, all, free) (publish s i c fresh bound owner separate) push =
+    (after_birth {s = s} {q = q} {t = r} {i = i} {c = c} fresh
+      (λ run. (ok.2 run).0) all push, λ run. grind (ok.2 run, free run))
+requeue {q = q} (ok, all, free) (exec s i active fresh stack) same =
+    (rw (← same) (after_exec {s = s} {q = q} {i = i} active fresh all), λ _. grind)
+requeue {q = q} {r = r} (ok, all, free) (park s c active own) push =
+    (after_yield {s = s} {q = q} {t = r} {c = c} active (ok.2 active).0 all push, λ h. grind)
+requeue {q = q} (ok, all, free) (block s c ticket active own pos available) same =
+    (rw (← same) (after_block {s = s} {q = q} {c = c} {ticket = ticket} active pos all), λ h. grind)
+requeue {q = q} {r = r} (ok, all, free) (notify s i ticket live pos hit other) push =
+    (after_wake {s = s} {q = q} {t = r} {i = i} live grind other all push,
+     λ run. grind (free run))
+requeue {q = q} {r = r} (ok, all, free) (discard s i live other) erase =
+    (cancelled {s = s} {q = q} {r = r} {i = i} all erase, λ run. grind (free run))
+requeue {q = q} (ok, all, free) (exit s active) same =
+    (rw (← same) (after_exit {s = s} {q = q} active all), λ h. grind)
+requeue {r = r} (ok, all, free) (fetch s t j boot idle queue first stack) (same, size, shifted) =
+    (after_fetch {s = s} {q = t} {t = r} {k = j} {boot = boot} idle queue first size shifted,
+     λ _. (queue.0 j first.0).1)
+requeue (ok, all, free) (empty s t idle queue none) (same, still) = (rw (← still) all, free)
+
+-- One observed mutex and one observed semaphore. Resource operations
+-- between two schedule points are projected in their linearization order.
+pub data Run (m : Spaces) :
+    State → Queue → Lock → Sem → State → Queue → Lock → Sem → Type 0 where
+  stop : (s : State) (q : Queue) (l : Lock) (p : Sem) → Run m s q l p s q l p
+  more : {s t u : State} {q r v : Queue} {l k j : Lock} {p h g : Sem} →
+    (one : Step m s t) → Effect one q r → LockSteps l k → SemSteps p h →
+    Run m t r k h u v j g → Run m s q l p u v j g
+
+pub safe : {m : Spaces} {s t : State} {q r : Queue} {l k : Lock} {p h : Sem} →
+    Sound m s q → Valid l → Balanced p → Run m s q l p t r k h →
+    Sound m t r × Valid k × Balanced h × Switches m s t
+safe sound lock sem (stop s q l p) = (sound, lock, sem, stay s)
+safe {q = q} good lock sem (more {r = r} one effect locks sems rest) =
+    let (ready, active) = requeue {q = q} {r = r} good one effect in
+    let (sound, mutex, count, path) =
+        safe (preservation good.0 one, ready, active)
+             (invariant lock locks) (balance sem sems) rest in
+    (sound, mutex, count, advance one path)
+
+pub running : {m : Spaces} {s t : State} {q r : Queue} {l k : Lock} {p h : Sem} →
+    Sound m s q → Valid l → Balanced p → Run m s q l p t r k h → t.running ≡ true →
+    Exclusive k × Balanced h × Live t t.current × (t.ticket t.current ≡ 0)
+    × ((i : ℕ) → i < r.count → r.at i ≢ t.current)
+    × ((i : ℕ) → Live t i → Owns trampoline (m.stack i) t.loaded → i ≡ t.current)
+running sound lock sem trace active =
+    let (good, mutex, count, path) = safe sound lock sem trace in
+    let (live, owner, unique) = unique_execution sound.0 path active in
+    (mutex.1, count, live, good.2 active, λ i bound. (good.1.0 i bound).2 active, unique)
+
+-- The same waiter receives the grant, leaves the lock queue and enters
+-- the run queue. A second notification with that ticket cannot fire.
+pub direct : {s : State} {q r : Queue} {l : Lock} {u : WaitQueue} {y token : ℕ} →
+    Enumerates s q → s.running ≡ true → Live s y → y ≢ s.current →
+    s.ticket y ≡ token → 0 < token → Valid l → l.owns s.current ≡ true →
+    Popped l.waiters u y → Appended q y r →
+    let next = transfer l u s.current y in
+    Enumerates (wake s y) r × Valid next × (next.owns y ≡ true)
+    × (next.owns s.current ≡ false) × ((wake s y).ticket y ≢ token)
+direct {s} {q} {r} {l} {u} {y} all active live other hit pos ok owner pop push =
+    let result = handoff {s = l} {q = u} {x = s.current} {y = y} ok owner pop in
+    (after_wake {s = s} {q = q} {t = r} {i = y} live grind (λ _. other) all push,
+     result.0, result.2, result.3, grind)
+
+-- Saving a blocked call is the same fourteen-word continuation as a yield.
+pub resumed : {m : Spaces} (s t : State) (saved boot : Context) (token : ℕ) →
+    Waiting m s.current (asleep s saved token) t →
+    (dispatch t s.current boot).loaded ≡ saved
+resumed s t saved boot token hold = grind (preserved hold)

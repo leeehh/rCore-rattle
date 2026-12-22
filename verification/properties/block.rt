@@ -1,0 +1,19 @@
+use crate::kernel::block;
+use crate::platform::block::Disk;
+
+#[total]
+pub fn round_trip(old:u8, value:u8, other:u8, sector:u64)
+    requires { sector < 32768 }
+{
+    let mut port = Disk {
+        capacity:32768, watch:sector, disk:old, host:value, dma:0,
+        stage:0, sector:0, writing:false, other,
+    };
+    let reject = block::transfer(&mut port,32768,512,true);
+    prove! { reject ≡ false × port.disk ≡ old };
+    let sent = block::transfer(&mut port,sector,512,true);
+    prove! { sent ≡ true × port.disk ≡ value };
+    port.host = 0;
+    let read = block::transfer(&mut port,sector,512,false);
+    prove! { read ≡ true × port.host ≡ value × port.disk ≡ value };
+}
