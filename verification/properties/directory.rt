@@ -1,0 +1,28 @@
+use crate::platform::fs::directory::{Two, Addition, Removal};
+use crate::verified::{directory, vfs};
+
+// Match a live name after a directory hole, publish an alias there,
+// then remove each name. Only the last unlink invalidates the handle.
+#[total]
+pub fn aliases(id: u32, generation: u64)
+    requires file { 0 < id × generation < 0xffff_ffff_ffff_ffff }
+{
+    let table = Two { first: (0, true), second: (id, true) };
+    let source = directory::scan(&table, false);
+    let hole = directory::scan(&table, true);
+    prove! { source ≡ (1, id) × hole ≡ (0, 0) };
+
+    let mut alias = Addition { stage: 0, id, index: 2, count: 1 };
+    let target = vfs::add(&mut alias, false, false, hole.0, source.1, 1);
+    prove! { target ≡ id × alias.index ≡ 0 × alias.count ≡ 2 };
+
+    let mut first = Removal { stage: 0, id, index: source.0, count: alias.count, generation };
+    let ok = vfs::remove(&mut first, 1, id, 2, generation);
+    let remains = vfs::live(generation, first.generation);
+    prove! { ok ≡ true × first.count ≡ 1 × remains ≡ true };
+
+    let mut last = Removal { stage: 0, id, index: alias.index, count: first.count, generation };
+    let gone = vfs::remove(&mut last, 0, id, 1, generation);
+    let stale = vfs::live(generation, last.generation);
+    prove! { gone ≡ true × last.count ≡ 0 × last.stage ≡ 6 × stale ≡ false };
+}

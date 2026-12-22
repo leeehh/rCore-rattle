@@ -1,0 +1,205 @@
+//! Process observations on the single hart. The ready multiplicity and
+//! parent links are independent observations of one particular child.
+
+#[derive(Drop)]
+pub struct Child {
+    pub parent_set: bool,
+    pub listed: bool,
+    pub copies: u64,
+}
+
+impl crate::hal::process::Publication for Child {
+    ghost linked = { λ c. c.parent_set };
+    ghost member = { λ c. c.listed };
+    ghost queued = { λ c. c.copies };
+
+    #[total]
+    fn link(&mut self) {
+        self.parent_set = true;
+        self.listed = true;
+    }
+
+    #[total]
+    fn enqueue(&mut self) {
+        self.copies += 1;
+    }
+}
+
+/// Observe transfer to init at an arbitrary original child index.
+#[derive(Drop)]
+pub struct Leaving {
+    pub stage: u8,
+    pub count: u64,
+    pub moved: u64,
+    pub watch: u64,
+    pub transferred: bool,
+    pub code: u32,
+}
+
+impl crate::hal::process::Departure for Leaving {
+    ghost phase = { λ d. d.stage };
+    ghost total = { λ d. d.count };
+    ghost appended = { λ d. d.moved };
+    ghost watch = { λ d. d.watch };
+    ghost adopted = { λ d. d.transferred };
+    ghost status = { λ d. d.code };
+
+    #[total]
+    fn zombie(&mut self, code: u32) {
+        self.stage = 1;
+        self.code = code;
+        self.moved = 0;
+        self.transferred = false;
+    }
+
+    #[total]
+    fn adopt(&mut self, index: u64) {
+        if self.watch == index {
+            self.transferred = true;
+        }
+        self.moved += 1;
+    }
+
+    #[total]
+    fn detach(&mut self) {
+        self.stage = 2;
+    }
+
+    #[total]
+    fn recycle(&mut self) {
+        self.stage = 3;
+    }
+}
+
+/// Two entries suffice to exhibit a live first match followed by a
+/// zombie. The shared wait contract covers arbitrary lengths and filters.
+#[derive(Drop)]
+pub struct Pair {
+    pub first: (u64, bool),
+    pub second: (u64, bool),
+}
+
+impl crate::hal::process::Children for Pair {
+    ghost count = { λ _. 2 };
+    ghost entries = { λ pair i. cond (eqb i 0) pair.first pair.second };
+
+    #[total]
+    fn child(&self, index: u64) -> (u64, bool) {
+        if index == 0 { self.first } else { self.second }
+    }
+}
+
+#[derive(Drop)]
+pub struct Collection {
+    pub selected: u64,
+    pub can_write: bool,
+    pub copied: bool,
+    pub code: u32,
+    pub removed: bool,
+}
+
+impl crate::hal::process::Reap for Collection {
+    ghost writable = { λ c. c.can_write };
+    ghost chosen = { λ c. c.selected };
+    ghost copied = { λ c. c.copied };
+    ghost status = { λ c. c.code };
+    ghost gone = { λ c. c.removed };
+
+    #[total]
+    fn write(&mut self, code: u32) -> bool {
+        if !self.can_write {
+            return false;
+        }
+        self.copied = true;
+        self.code = code;
+        true
+    }
+
+    #[total]
+    fn remove(&mut self, index: u64) {
+        self.removed = self.selected == index;
+    }
+}
+
+#[derive(Drop)]
+pub struct Replacement {
+    pub pid: u64,
+    pub stage: u8,
+    pub active: (u64, u64),
+    pub staged: (u64, u64),
+    pub heap: (u64, u64, u64),
+    pub user: (u64, u64, u64, u64),
+    pub supervisor: (u64, u64, u64),
+}
+
+impl crate::hal::process::Exec for Replacement {
+    ghost phase = { λ e. e.stage };
+    ghost process_id = { λ e. e.pid };
+    ghost active = { λ e. e.active };
+    ghost staged = { λ e. e.staged };
+    ghost heap = { λ e. e.heap };
+    ghost user = { λ e. e.user };
+    ghost supervisor = { λ e. e.supervisor };
+
+    #[total]
+    fn seed(&mut self, frame: crate::kernel::trap::TrapContext) {
+        self.user = (frame.sepc, frame.sp, frame.a0, frame.a1);
+        self.supervisor = (frame.kernel_satp, frame.kernel_sp, frame.trap_handler);
+        self.stage = 1;
+    }
+
+    #[total]
+    fn commit(&mut self, base: u64, bottom: u64, brk: u64) {
+        let old = self.active;
+        self.active = self.staged;
+        self.staged = old;
+        self.heap = (base, bottom, brk);
+        self.stage = 2;
+    }
+
+    #[total]
+    fn retire(&mut self) {
+        self.staged = (0, 0);
+        self.stage = 3;
+    }
+}
+
+impl crate::hal::argv::Source for crate::platform::walk::Byte {
+    ghost ram = { λ p addr. cond (eqb addr p.address) p.value p.sample };
+
+    #[total]
+    fn load(&self, pa: u64) -> u8 {
+        if pa == self.address { self.value } else { self.sample }
+    }
+}
+
+/// One observer at any stack offset. All offsets are relative to top-8192.
+#[derive(Drop)]
+pub struct Stack {
+    pub offset: u64,
+    pub value: u8,
+    pub last_pointer: u64,
+}
+
+impl crate::hal::argv::Stack for Stack {
+    ghost watch = { λ s. s.offset };
+    ghost byte = { λ s. s.value };
+    ghost pointer_value = { λ s. s.last_pointer };
+
+    #[total]
+    fn put(&mut self, offset: u64, value: u8) {
+        if self.offset == offset {
+            self.value = value;
+        }
+    }
+
+    #[total]
+    fn pointer(&mut self, offset: u64, value: u64) {
+        if self.offset == offset {
+            self.last_pointer = value;
+        }
+        if self.offset >= offset && self.offset - offset < 8 {
+            self.value = ((value >> ((self.offset - offset) * 8)) % 256) as u8;
+        }
+    }
+}

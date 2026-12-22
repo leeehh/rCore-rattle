@@ -1,0 +1,148 @@
+from Prim.Native.Nat use ℕ, ◌^◌, ◌<◌, ◌≤◌, bit_and
+from native.Nat use mod-eq_of_lt
+from native.Bits use two-pow-lt-two-pow, bit_and-two-pow, test_bit-two-pow, zero-bit_and
+from Rattle.rcore.specs.Signal use Signals, bit, queued, masked, install,
+    First, ready, control, after, next_frame, redirects, consumed, entry
+from Rattle.rcore.specs.Hart use TrapContext, Cpu, Restored, replied
+from Rattle.rcore.specs.Process use Family, Valid
+from Rattle.rcore.specs.Vm use Pool, Open
+from Rattle.rcore.specs.Switch use Spaces, State, Stable, Live, Metadata
+from Rattle.rcore.crate.proofs.System use Event, Trace, stop, run, Aligned, project_trace
+from Rattle.rcore.crate.proofs.Switch use unique_execution
+from std.Path use ◌≡◌, refl
+from std.Bool use true, false
+from std.Logic use ◌≢◌
+
+-- Rattle models the exact truncated Rust shift even on dynamic inputs.
+pub one_hot : (i : ℕ) → i < 32 → bit i ≡ 2 ^ i
+one_hot i small = mod-eq_of_lt (two-pow-lt-two-pow i 32 small)
+
+-- One possible user action selected by the ascending scan. Selection is
+-- unique even when the first action is the default (handler zero).
+pub unique : {bits a b : ℕ} → First bits a → First bits b → a ≡ b
+unique {bits} {a} {b} (n, early, hit) (k, prev, ok) =
+    let ab : a < b → ⊥ = λ lt. prev a lt (hit grind) in
+    let ba : b < a → ⊥ = λ lt. early b lt (ok grind) in
+    grind
+
+-- Follow one handler's image through an arbitrary finite interleaving.
+-- Other images can run, fork, exec and exit. Replacing or closing the
+-- watched image invalidates the continuation, even on reuse of its PID.
+pub data During (m : Spaces) (pid : ℕ → ℕ) (i : ℕ) :
+    State → Family → Pool → Signals → State → Family → Pool → Signals → Type 0 where
+  done : (a : State) (f : Family) (h : Pool) (s : Signals) →
+    a.running ≡ true → a.current ≡ i → During m pid i a f h s a f h s
+  kernel : {a b c : State} {f g l : Family} {h k z : Pool} {s t : Signals} →
+    Event m pid a f h b g k → Live b i →
+    During m pid i b g k s c l z t → During m pid i a f h s c l z t
+  pending : {a c : State} {f l : Family} {h z : Pool} {s t : Signals} →
+    (n : ℕ) → n < 32 → f.mode (pid i) ≡ 1 → f.image (pid i) ≡ i →
+    During m pid i a f h (queued s n) c l z t → During m pid i a f h s c l z t
+  mask : {a c : State} {f l : Family} {h z : Pool} {s t : Signals} →
+    a.running ≡ true → a.current ≡ i → (w : ℕ) →
+    During m pid i a f h (masked s w) c l z t → During m pid i a f h s c l z t
+  action : {a c : State} {f l : Family} {h z : Pool} {s t : Signals} →
+    a.running ≡ true → a.current ≡ i → (n addr w : ℕ) → n < 32 → n ≢ 9 → n ≢ 19 →
+    During m pid i a f h (install s n addr w) c l z t → During m pid i a f h s c l z t
+  rescan : {a c : State} {f l : Family} {h z : Pool} {s t : Signals} →
+    a.running ≡ true → a.current ≡ i → (frame : TrapContext) →
+    During m pid i a f h (after s frame 32) c l z t → During m pid i a f h s c l z t
+
+pub keeps_backup : {m : Spaces} {pid : ℕ → ℕ} {i : ℕ}
+    {a b : State} {f g : Family} {h k : Pool} {s t : Signals} →
+    s.active < 32 → During m pid i a f h s b g k t →
+    Trace m pid a f h b g k × (b.running ≡ true) × (b.current ≡ i)
+    × (t.active ≡ s.active) × (t.backup ≡ s.backup)
+keeps_backup active (done a f h s running current) =
+    (stop a f h, running, current, refl, refl)
+keeps_backup active (kernel event live tail) =
+    let (trace, running, current, same, saved) = keeps_backup active tail in
+    (run event trace, running, current, same, saved)
+keeps_backup active (pending n small live image tail) = keeps_backup active tail
+keeps_backup active (mask running current w tail) = keeps_backup active tail
+keeps_backup active (action running current n addr w small kill halt tail) = keeps_backup active tail
+keeps_backup active (rescan running current cx tail) = keeps_backup active tail
+
+-- When a selected handler actually returns, its saved syscall result
+-- survives the common writeback. Before any next delivery, the frame
+-- equals the complete pre-delivery frame, including supervisor metadata.
+pub s7 : {m : Spaces} {pid : ℕ → ℕ}
+    {a b : State} {f g : Family} {h k : Pool} {s t : Signals}
+    {cx : TrapContext} {before user : Cpu} →
+    Stable m a → Valid f → Aligned pid a f h → a.running ≡ true →
+    Metadata m a.current cx → bit_and cx.sstatus 256 ≡ 0 →
+    32 ≤ s.active → (n : ℕ) → First (ready s) n → redirects s n ≡ true →
+    During m pid a.current a f h (after s cx n) b g k t →
+    Restored before (replied t.backup t.backup.a0) (m.token b.current) user →
+    let p = pid a.current in
+    ((next_frame s cx n).sepc ≡ entry s.handlers n) × ((next_frame s cx n).a0 ≡ n)
+    × (b.current ≡ a.current) × (g.mode p ≡ 1) × (g.image p ≡ a.current) × Open k a.current
+    × ((q : ℕ) → g.mode q ≡ 1 → g.image q ≡ a.current → q ≡ p)
+    × (t.active ≡ n) × (t.active < 32) × ((consumed t).active ≡ 32)
+    × (replied t.backup t.backup.a0 ≡ cx) × Metadata m a.current t.backup
+    × (bit_and t.backup.sstatus 256 ≡ 0)
+    × Restored before cx (m.token a.current) user
+s7 {m} {pid} {a} {b} {f} {g} {h} {k} {s} {t} {cx} {before} {user}
+    stable valid aligned running meta priv idle n chosen hit path restored =
+    let (trace, active, same, number, backup) = keeps_backup grind path in
+    let (good, agree, family, switches, hist) = project_trace valid aligned trace in
+    let alive = (unique_execution stable switches active).0 in
+    let (live, image, opened) = agree.0 b.current alive in
+    (grind, grind, same, grind, grind, grind, λ q mode key. grind (agree.1 q mode),
+     grind, grind, refl, grind, grind, grind, grind)
+
+-- Different singleton signals have disjoint pending masks.
+pub disjoint : (i j : ℕ) → j < 32 → j ≢ i → bit_and (2 ^ i) (bit j) ≡ 0
+disjoint i j bounded other =
+    grind (one_hot j bounded, bit_and-two-pow j (2 ^ i), test_bit-two-pow i j)
+
+pub no_pending : First 0 32
+no_pending = (grind, λ i small user. grind (zero-bit_and (bit i)), λ impossible. grind)
+
+pub unmasked_usr1 : First 1024 10
+unmasked_usr1 = (grind, λ i small user. grind (disjoint 10 i grind grind), λ lt. grind)
+
+pub only_stop : First 524288 32
+only_stop = (grind, λ i small user. grind (disjoint 19 i small user.3), λ lt. grind)
+
+pub only_cont : First 262144 32
+only_cont = (grind, λ i small user. grind (disjoint 18 i small user.2), λ lt. grind)
+
+-- STOP makes the next poll yield, CONT consumes the request when the
+-- same image runs again. Both steps leave the trap page untouched.
+pub stop_continue : (s : Signals) (cx : TrapContext) →
+    s.active ≡ 32 → s.killed ≡ false → s.pending ≡ 0 → s.blocked ≡ 0 →
+    let a = queued s 19 in
+    (p : ℕ) → First (ready a) p →
+    let f = after a cx p in
+    let b = queued f 18 in
+    (q : ℕ) → First (ready b) q →
+    let t = after b cx q in
+    (p ≡ 32) × (f.pending ≡ 0) × (f.frozen ≡ true) × (f.killed ≡ false)
+    × (next_frame a cx p ≡ cx)
+    × (q ≡ 32) × (t.pending ≡ 0) × (t.frozen ≡ false) × (next_frame b cx q ≡ cx)
+stop_continue s cx idle alive empty clear p halt q resume =
+    let first : p ≡ 32 = unique {bits = 524288} grind only_stop in
+    let second : q ≡ 32 = unique {bits = 262144} grind only_cont in
+    grind
+
+-- A pending SIGUSR1 survives a masked return. Only the subsequent
+-- unmask delivers it. The saved a0 must be 1024, the old mask.
+pub masked_delivery : (s : Signals) (cx : TrapContext) →
+    s.active ≡ 32 → s.pending ≡ 0 → entry s.handlers 10 ≢ 0 →
+    let a = queued (masked s 1024) 10 in
+    (p : ℕ) → First (ready a) p →
+    let f = after a cx p in
+    let b = masked f 0 in
+    let original = replied cx f.blocked in
+    (q : ℕ) → First (ready b) q →
+    let t = after b original q in
+    let handler = next_frame b original q in
+    (p ≡ 32) × (f.pending ≡ 1024) × (next_frame a cx p ≡ cx)
+    × (q ≡ 10) × (t.pending ≡ 0) × (t.active ≡ 10)
+    × (handler.sepc ≡ entry s.handlers 10) × (handler.a0 ≡ 10)
+    × (t.backup ≡ replied cx 1024) × (replied t.backup t.backup.a0 ≡ replied cx 1024)
+masked_delivery s cx idle empty address p wait q fire =
+    let first : p ≡ 32 = unique {bits = 0} grind no_pending in
+    let second : q ≡ 10 = unique {bits = 1024} grind unmasked_usr1 in
+    grind

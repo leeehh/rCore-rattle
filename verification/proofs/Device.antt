@@ -1,0 +1,115 @@
+from Rattle.rcore.specs.Device use
+    Arena, Bytes, DeviceState, DeviceStep, DeviceSteps, WellFormed,
+    sample, post, finish, consume, submit, reply, release, client,
+    prepare, complete, retire, writable, span, empty, more
+from Rattle.rcore.specs.Vm use Pool, Init, Represents, UserAccess, History
+from Rattle.rcore.specs.Walk use Words
+from Rattle.rcore.crate.proofs.Isolation use reserved_prefix
+from Rattle.rcore.crate.proofs.Vm use project, hardware_access
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌+◌, ◌/◌, ◌%◌
+from std.Bool use Bool, true, false
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌≢◌
+
+-- The three HAL postconditions are consequences of the whole-disk
+-- protocol for every observed sector b and every byte k in that sector.
+pub submitted : (s : DeviceState) (i : ℕ) (w : Bool) (b k : ℕ) →
+    sample (prepare s i w) b k ≡ post (sample s b k) i w
+submitted s i true b k = refl
+submitted s i false b k = refl
+
+pub finished : (base : ℕ) (s : DeviceState) (r : Bytes) (b k : ℕ) → k < 512 →
+    sample (complete base s r) b k ≡ finish (sample s b k) (s.disk s.sector k)
+finished base s r b k valid = grind
+
+pub consumed : (s : DeviceState) (b k : ℕ) →
+    sample (retire s) b k ≡ consume (sample s b k)
+consumed s b k = grind
+
+pub preserve : {base : ℕ} {s t : DeviceState} → WellFormed s → DeviceStep base s t →
+    WellFormed t × (t.capacity ≡ s.capacity)
+preserve ok (submit s b w idle bound) = grind
+preserve ok (reply s r used head status pending ticket chain success) = grind (ok.2)
+preserve ok (release s done) = grind
+preserve ok (client s buf idle) = (ok, refl)
+
+pub invariant : {base : ℕ} {s t : DeviceState} → WellFormed s → DeviceSteps base s t →
+    WellFormed t × (t.capacity ≡ s.capacity)
+invariant ok (empty _) = (ok,refl)
+invariant ok (more event rest) =
+    let (next, same) = preserve ok event in
+    let (final, cap) = invariant next rest in
+    (final,grind)
+
+-- No second submission and no CPU buffer change are possible between
+-- publication and completion. Only the matching status authorizes reuse.
+pub in_flight : {base : ℕ} {s t : DeviceState} → s.stage ≡ 1 → DeviceStep base s t →
+    t.stage ≡ 2 × t.host ≡ s.host × t.sector ≡ s.sector × t.writing ≡ s.writing × t.cursor ≡ s.cursor
+in_flight pending (submit s b w idle bound) = grind
+in_flight pending (reply s r used head status ticket ready chain ok) = (refl,refl,refl,refl,refl)
+in_flight pending (release s done) = grind
+in_flight pending (client s buf idle) = grind
+
+-- Successful OUT changes exactly the selected sector, not its neighbours.
+pub write_byte : (base : ℕ) (s : DeviceState) (r : Bytes) (i b k : ℕ) →
+    k < 512 →
+    let t = retire (complete base (prepare s i true) r)
+    in (b ≡ i → t.disk b k ≡ s.host k) × (b ≢ i → t.disk b k ≡ s.disk b k) × (t.host k ≡ s.host k)
+write_byte base s r i b k inside = grind
+
+pub read_byte : (base : ℕ) (s : DeviceState) (r : Bytes) (i b k : ℕ) →
+    let t = retire (complete base (prepare s i false) r)
+    in (t.host k ≡ s.disk i k) × (t.disk b k ≡ s.disk b k)
+read_byte base s r i b k = (refl,refl)
+
+pub transaction : {base : ℕ} (s : DeviceState) (i : ℕ) (w : Bool) (r : Bytes) →
+    s.stage ≡ 0 → i < s.capacity →
+    DeviceSteps base s (retire (complete base (prepare s i w) r))
+transaction s i w r idle bound =
+    more (submit s i w idle bound)
+        (more (reply _ r _ _ _ refl refl refl refl)
+            (more (release _ refl) (empty _)))
+
+-- Initial resource partition. MMIO is one page, and all three contiguous
+-- queue/transfer pages belong exclusively to the kernel BSS.
+abbrev pub Pinned : Pool → ℕ → Type 0
+Pinned s base = Arena base × s.mem.owner 0x10001 ≡ (0,1)
+    × ((a : ℕ) → span base 12288 a ≡ true → s.mem.owner (a / 4096) ≡ (0,1))
+
+pub pinned : {s t : Pool} {base : ℕ} → Pinned s base → History s t → Pinned t base
+pinned {base = base} (layout, mmio, own) path =
+    (layout, reserved_prefix {p = 0x10001} mmio (project path),
+      λ a inside. reserved_prefix {p = a / 4096} (own a inside) (project path))
+
+pub dma_area : (s : DeviceState) (base a : ℕ) → writable base s a ≡ true →
+    span base 12288 a ≡ true
+dma_area s base a write = grind
+
+pub external_byte : {base : ℕ} {s t : DeviceState} → DeviceStep base s t → (a : ℕ) →
+    span base 12288 a ≡ false → t.external a ≡ s.external a
+external_byte (submit s i w idle bound) a outside = refl
+external_byte {base} (reply s r used head status pending ticket chain ok) a outside =
+    grind (dma_area s base a)
+external_byte (release s done) a outside = refl
+external_byte (client s buf idle) a outside = refl
+
+pub untouched : {base : ℕ} {s t : DeviceState} → DeviceSteps base s t → (a : ℕ) →
+    span base 12288 a ≡ false → t.external a ≡ s.external a
+untouched (empty _) a outside = refl
+untouched (more event rest) a outside =
+    grind (external_byte event a outside, untouched rest a outside)
+
+-- S3 excludes all DMA writes from successfully accessed user memory.
+-- This conclusion holds for arbitrary histories of both the VM and device,
+-- including prefixes in the middle of an I/O operation.
+pub user_isolation : {s t : Pool} {words : Words} {base root i : ℕ}
+    {x y : DeviceState} → Init s.mem → Pinned s base → History s t →
+    Represents t.mem words root i → DeviceSteps base x y →
+    (va q pa : ℕ) → UserAccess words root va q pa →
+    (pa / 4096 ≢ 0x10001) × (span base 12288 pa ≡ false) × (y.external pa ≡ x.external pa)
+user_isolation {s} {t} {words} {base} {root} {i} init locked hist rep io va q pa ok =
+    let protected = pinned {base = base} locked hist in
+    let owner = hardware_access {s = s.mem} {t = t.mem} {w = words} {root = root} {i = i}
+                    init (project hist) rep va q pa ok in
+    let outside : span base 12288 pa ≡ false = grind (protected.2 pa) in
+    (grind, outside, untouched io pa outside)

@@ -1,0 +1,12 @@
+use crate::{kernel::mm::elf, platform::elf::Page};
+
+#[total]
+pub fn segment(size: u64, watch: u64, source: u8, old: u8)
+    requires { size ≤ 4096 }
+{
+    let mut dst = Page { size, watch, source, byte: old };
+    elf::load(&mut dst, size);
+    prove! { watch < size → dst.byte ≡ source };
+    prove! { size ≤ watch → watch < 4096 → dst.byte ≡ 0 };
+    prove! { 4096 ≤ watch → dst.byte ≡ old };
+}

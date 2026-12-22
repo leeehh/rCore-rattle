@@ -1,0 +1,72 @@
+//! Checked calls on real three-level trees, including a noncontiguous buffer.
+use crate::kernel::mm::walk;
+use crate::platform::walk::{Pair, Byte};
+
+// PPN 8 and PPN 20, both RWU. Virtual offset 4090 leaves six bytes in the
+// first page. The remaining ten start at physical address 0x14000.
+#[total]
+pub fn split_time(address: u64, value: u8, us: u64) {
+    let tree = Pair { first: 0x2017, second: 0x5017 };
+    let mut b = Byte { address, value, sample: 0, us };
+    let plan = walk::write_plan(&tree, 1, 4090, 16);
+    prove! { plan ≡ (true, 0x8ffa, 6, 0x14000) };
+    let ret = walk::get_time(&tree, &mut b, 1, 4090);
+    prove! { ret ≡ 0 };
+    prove! { b.value ≡ specs.walk.write_time (true, 0x8ffa, 6, 0x14000) us address value };
+    prove! { address < 0x8ffa → b.value ≡ value };
+    prove! { 0x9000 ≤ address → address < 0x14000 → b.value ≡ value };
+    prove! { 0x1400a ≤ address → b.value ≡ value };
+}
+
+#[total]
+pub fn denied_tail(address: u64, value: u8, us: u64) {
+    let tree = Pair { first: 0x2017, second: 0x5013 };
+    let mut b = Byte { address, value, sample: 0, us };
+    let ret = walk::get_time(&tree, &mut b, 1, 4090);
+    prove! { ret ≡ 0xffff_ffff_ffff_ffff × b.value ≡ value };
+    let denied = walk::access_byte(&tree, &mut b, 1, true, 4096, 23);
+    prove! { denied ≡ 0xffff_ffff_ffff_ffff × b.value ≡ value };
+}
+
+#[total]
+pub fn leaf_distinctions() {
+    let tree = Pair { first: 0, second: 0x5015 };
+    let slot = walk::lookup(&tree, 1, 0);
+    let empty = walk::translate_user(&tree, 1, 0, 2);
+    prove! { slot ≡ (true, 0) × empty ≡ (false, 0) };
+    let software = walk::translate_user(&tree, 1, 4096, 4);
+    let hardware = walk::hw_leaf(0x5015, 4);
+    prove! { software ≡ (true, 0x14000) × hardware ≡ false };
+}
+
+// A discontiguous stdout buffer crosses from the last byte of the first
+// page to the first of the second. A wrapping range is rejected before any output.
+#[total]
+pub fn console() {
+    let tree = Pair { first: 0x2013, second: 0x5013 };
+    let mut stream = crate::platform::walk::Stream { offset: 1, cursor: 0, from: 0 };
+    let invalid = walk::write(&tree, &mut stream, 1, 0xffff_ffff_ffff_ffff, 2);
+    prove! { invalid ≡ false × stream.cursor ≡ 0 };
+    let ok = walk::write(&tree, &mut stream, 1, 4095, 2);
+    prove! { ok ≡ true × stream.cursor ≡ 2 × stream.from ≡ 0x14000 };
+}
+
+use crate::kernel::mm::pte;
+
+// A new leaf is immediately observable under the same root. Clearing the
+// leaf preserves reachability of its slot, but revokes software access.
+#[total]
+pub fn map_read_revoke(page: u64, offset: u64, neighbor: u64)
+    requires { page < 2 ^ 44 × offset < 4096 }
+{
+    let mut tree = Pair { first: 0, second: neighbor };
+    let ok = pte::publish(&mut tree.first, page, 22);
+    prove! { ok ≡ true × tree.first % 1024 ≡ 23 };
+    let hit = walk::translate_user(&tree, 1, offset, 4);
+    prove! { hit ≡ (true, page * 4096 + offset) };
+    let conflict = pte::publish(&mut tree.first, 0, 2);
+    prove! { conflict ≡ false };
+    let removed = pte::revoke(&mut tree.first);
+    let miss = walk::translate_user(&tree, 1, offset, 2);
+    prove! { removed ≡ true × miss ≡ (false, 0) × tree.second ≡ neighbor };
+}

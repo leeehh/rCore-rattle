@@ -1,0 +1,65 @@
+//! Compose allocator and leaf contracts with their actual model instances.
+use crate::kernel::mm::frames;
+use crate::platform::frames::{Fresh, Pages};
+
+#[total]
+pub fn allocate(page: &mut Fresh, lo: u64, cursor: u64, end: u64, head: u64) -> (u64, u64)
+    requires bounds { lo ≤ cursor × cursor ≤ end }
+    requires stack { head ≡ end ⊎ (lo ≤ head × head < cursor) }
+    requires inside { page.old.watch < 4096 }
+    ensures recycled { head < end → result.0 ≡ head × result.1 ≡ cursor }
+    ensures unused { head ≡ end → cursor < end → result.0 ≡ cursor × result.1 ≡ cursor + 1 }
+    ensures fresh { result.0 < end → page.new.byte ≡ 0 }
+    ensures exhausted { result.0 ≡ end → page.new ≡ page.old × head ≡ end × cursor ≡ end }
+{
+    let selected = frames::select(lo, cursor, end, head);
+    if selected.0 < end {
+        frames::clear(page);
+    }
+    selected
+}
+
+/// Revoke any successfully published region. After a failed publication,
+/// no frame is staged or held and every installed leaf has been cleared.
+#[total]
+pub fn publish_area(pages: &mut Pages, start: u64, end: u64, flags: u8) -> (u8, u64)
+    requires range { start ≤ end × end ≤ 0x8000000 }
+    requires idle { pages.old.cursor ≡ start × pages.old.staged ≡ false × pages.old.tables ≡ 0 × pages.old.live ≡ 0 }
+    ensures bounds { start ≤ result.1 × result.1 ≤ end }
+    ensures conflict { result.0 ≡ 0 → pages.new ≡ pages.old }
+    ensures released { pages.new.live ≡ 0 × pages.new.staged ≡ false }
+    ensures residual { pages.new.tables ≤ 2 * (result.1 - start) + cond (eqb result.0 1) 1 0 }
+    ensures cleared { 0 < result.0 → pages.new.flags ≡ specs.frames.changed start result.1 pages.old.watch pages.old.flags 0 }
+{
+    let outcome = frames::publish(pages, start, end, flags);
+    if outcome.0 == 2 {
+        frames::unmap(pages, start, end);
+    }
+    outcome
+}
+
+#[total]
+pub fn expand_heap(pages: &mut Pages, old: u64, requested: u64) -> (u64, u64)
+    requires range { old ≤ requested × requested < 0x4000000000 }
+    requires idle { pages.old.cursor ≡ (old + 4095) / 4096 × pages.old.staged ≡ false × pages.old.tables ≡ 0 × pages.old.live ≡ 0 }
+    ensures response { (result.0 ≡ requested × result.1 ≡ old) ⊎ (result.0 ≡ old × result.1 ≡ 0xffffffffffffffff) }
+    ensures installed { result.1 ≡ old → pages.new.cursor ≡ (requested + 4095) / 4096 }
+{
+    let start = (old + 4095) / 4096;
+    let end = (requested + 4095) / 4096;
+    let outcome = frames::publish(pages, start, end, 22);
+    frames::commit(old, requested, outcome.0 == 2)
+}
+
+#[total]
+pub fn fork_area(vpn: u64, source: u8, other: u8, dest: u64)
+    requires range { 2 ≤ vpn × vpn < 10 }
+{
+    let mut area = crate::platform::frames::Copies {
+        watch: vpn, src: 81, dst: dest, source, byte: other,
+    };
+    let stop = frames::duplicate(&mut area, 2, 10);
+    prove! { dest ≡ 81 → stop ≤ vpn × area.byte ≡ other };
+    prove! { stop ≡ 10 → area.byte ≡ source };
+    prove! { area.source ≡ source };
+}

@@ -1,0 +1,69 @@
+from Prim.Native.Nat use ℕ, bit_and, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.Path use ◌≡◌
+from Rattle.rcore.specs.Walk use Plan, copy, Words, translate, byte_of
+
+abbrev pub operation : ℕ → ℕ
+operation id =
+    cond (eqb id 64) 1 (
+    cond (eqb id 93) 2 (
+    cond (eqb id 124) 3 (
+    cond (eqb id 169) 4 (
+    cond (eqb id 214) 5 (
+    cond (eqb id 215) 6 (
+    cond (eqb id 222) 7 (
+    cond (eqb id 63) 8 (
+    cond (eqb id 140) 9 (
+    cond (eqb id 172) 10 (
+    cond (eqb id 220) 11 (
+    cond (eqb id 221) 12 (
+    cond (eqb id 260) 13 (
+    cond (eqb id 400) 14 (
+    cond (eqb id 56) 15 (
+    cond (eqb id 57) 16 (
+    cond (eqb id 37) 17 (
+    cond (eqb id 35) 18 (
+    cond (eqb id 80) 19 (
+    cond (eqb id 24) 20 (
+    cond (eqb id 59) 21 (
+    cond (eqb id 129) 22 (
+    cond (eqb id 134) 23 (
+    cond (eqb id 135) 24 (
+    cond (eqb id 139) 25 (
+    0)))))))))))))))))))))))))
+
+abbrev pub status_byte : Plan → ℕ → ℕ → ℕ → ℕ
+status_byte p code watch old =
+    let first = copy p.1 0 p.2 code 0 watch old
+    in cond p.0 (cond (eqb p.2 4) first (copy p.3 p.2 (4 - p.2) code 0 watch first)) old
+
+-- A name is a finite sequence including its trailing NUL. The byte
+-- function of physical memory is observed only at translated addresses.
+abbrev pub Prefix : Words → (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ → ℕ → Type 0
+Prefix words ram file root start n = (i : ℕ) → i < n →
+    let pa = translate words root (start + i) 2
+    in (pa.0 ≡ true) × (ram pa.1 ≡ file i)
+
+abbrev pub intent : ℕ → Bool → ℕ
+intent flags exists = cond (eqb (bit_and flags 0xfffff9fc) 0)
+    (cond exists (cond (eqb (bit_and flags 1536) 0) 1 3)
+                 (cond (eqb (bit_and flags 512) 0) 0 2)) 0
+
+abbrev pub extent : Bool → ℕ → ℕ → ℕ → ℕ
+extent writing size offset len =
+    cond writing len (cond (ltb (size - offset) len) (size - offset) len)
+
+abbrev pub permission : Bool → ℕ
+permission writing = cond writing 2 4
+
+abbrev pub allowed : Bool → Bool → Bool → ℕ → ℕ → Bool
+allowed writing readable writable offset len =
+    cond writing (writable && ltb (offset + len) 8467969) readable
+
+abbrev pub stat_byte : ℕ → ℕ → ℕ → ℕ → ℕ
+stat_byte ino mode links i =
+    cond (ltb i 8) 0
+   (cond (ltb i 16) (byte_of ino (i - 8))
+   (cond (ltb i 20) (byte_of mode (i - 16))
+   (cond (ltb i 24) (byte_of links (i - 20)) 0)))

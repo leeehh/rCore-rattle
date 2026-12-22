@@ -1,0 +1,48 @@
+use crate::kernel::fs::{pipe, fd};
+use crate::platform::fs::{Slots, pipe::Buffer};
+use crate::platform::walk::{Pair, Byte};
+
+/// The second descriptor straddles a noncontiguous mapping. No slots are
+/// published if that second page is read-only.
+#[total]
+pub fn publish() {
+    let mut slots = Slots { size: 1, first: 2, second: 0, third: 0, staged: 3, queued: 4 };
+    let mut byte = Byte { address: 0x8fff, value: 42, sample: 0, us: 0 };
+    let ro = Pair { first: 0x2017, second: 0x5013 };
+    let rejected = pipe::create(&ro, &mut byte, 1, 4087, &mut slots);
+    prove! { rejected.0 ≡ false × slots.size ≡ 1 × byte.value ≡ 42 };
+    let rw = Pair { first: 0x2017, second: 0x5017 };
+    let accepted = pipe::create(&rw, &mut byte, 1, 4087, &mut slots);
+    prove! { accepted ≡ (true, 1, 2) × slots.second ≡ 3 × slots.third ≡ 4 × byte.value ≡ 2 };
+}
+
+#[total]
+pub fn redirect() {
+    let mut slots = Slots { size: 2, first: 0, second: 4, third: 0, staged: 4, queued: 0 };
+    let new_fd = fd::duplicate(&mut slots, 1);
+    let ok = fd::close(&mut slots, 1);
+    prove! { new_fd ≡ 0 × ok ≡ true × slots.first ≡ 4 × slots.second ≡ 0 };
+}
+
+/// Empty live pipe suspends. An enqueue before the last close must still
+/// be drained, with a short return on the reader's second attempt.
+#[total]
+pub fn drain(value: u8) {
+    let mut ring = pipe::empty();
+    let mut cells = Buffer { cells: [0; 32] };
+    let tree = Pair { first: 0x2017, second: 0x5017 };
+    let mut byte = Byte { address: 0x14000, value: 0, sample: value, us: 0 };
+    let wait = pipe::step(&tree, &mut byte, 1, 4096, 2, 0, false, true, &mut ring, &mut cells);
+    let sent = pipe::step(&tree, &mut byte, 1, 0, 1, 0, true, true, &mut ring, &mut cells);
+    let read = pipe::step(&tree, &mut byte, 1, 4096, 2, 0, false, false, &mut ring, &mut cells);
+    let end = pipe::step(&tree, &mut byte, 1, 4096, 2, read.1, false, false, &mut ring, &mut cells);
+    prove! { wait ≡ (1, 0) × sent ≡ (2, 1) × read ≡ (2, 1) × end ≡ (0, 1) × byte.value ≡ value };
+}
+
+#[total]
+pub fn endpoint() {
+    let tree = Pair { first: 0x2017, second: 0x5013 };
+    let wrong = pipe::admit(&tree, 1, 4095, 2, false, true);
+    let reversed = pipe::admit(&tree, 1, 0, 1, true, false);
+    prove! { wrong ≡ false × reversed ≡ false };
+}

@@ -1,0 +1,96 @@
+from Rattle.rcore.specs.Hart use TrapContext
+from Prim.Native.Nat use ℕ, bit_and, bit_or, ◌^◌, ◌%◌, ◌≤◌, ◌<◌
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from native.Bool use eqb, ltb
+from native.List use replicate, get_or, set
+from std.List use List
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from native.Bits use bit_not
+from std.Bool use not
+pub from Rattle.rcore.types use kernel-signal-Signals as Signals
+
+abbrev pub defaults : ℕ → List ℕ
+defaults x = replicate 32 x
+
+abbrev pub entry : List ℕ → ℕ → ℕ
+entry xs i = get_or xs i 0
+
+abbrev pub install : Signals → ℕ → ℕ → ℕ → Signals
+install s i h m = record s { handlers = set s.handlers i h; masks = set s.masks i m; }
+
+abbrev pub bit : ℕ → ℕ
+bit i = (2 ^ i) % (2 ^ 32)
+
+abbrev pub queued : Signals → ℕ → Signals
+queued s i = record s { pending = bit_or s.pending (bit i); }
+
+abbrev pub masked : Signals → ℕ → Signals
+masked s m = record s { blocked = m; }
+
+abbrev pub consumed : Signals → Signals
+consumed s = record s { active = 32; }
+
+-- A current handler defers all other user handlers. Its per-action mask
+-- also filters the four control bits that can still be processed.
+abbrev pub ready : Signals → ℕ
+ready s = bit_and s.pending (bit_not 32 (bit_or s.blocked
+           (cond (ltb s.active 32) (entry s.masks s.active) 0)))
+
+abbrev pub has : ℕ → ℕ → Bool
+has bits b = not (eqb (bit_and bits b) 0)
+
+abbrev pub User : ℕ → ℕ → Type 0
+User bits i = (i ≢ 0) × (i ≢ 9) × (i ≢ 18) × (i ≢ 19) × (bit_and bits (bit i) ≢ 0)
+
+abbrev pub Before : ℕ → ℕ → Type 0
+Before bits n = (i : ℕ) → i < n → User bits i → ⊥
+
+abbrev pub First : ℕ → ℕ → Type 0
+First bits n = (n ≤ 32) × Before bits n × (n < 32 → User bits n)
+
+-- Kernel actions are handled in signal-number order before the first
+-- deliverable user signal. CONT (18) comes before STOP (19).
+abbrev pub control : Signals → ℕ → ℕ → Signals
+control s bits n =
+    let stop = ltb 19 n && has bits 524288 in
+    let resume = ltb 18 n && has bits 262144 in
+    let pending = cond resume (bit_and s.pending 0xfffbffff) s.pending in
+    record s {
+      frozen = cond stop true (cond resume false s.frozen);
+      killed = s.killed || has bits 1 || (ltb 9 n && has bits 512);
+      pending = cond stop (bit_and pending 0xfff7ffff) pending;
+    }
+
+abbrev pub fatal : ℕ → ℕ
+fatal bits = cond (has bits 4) 2 (cond (has bits 16) 4
+   (cond (has bits 64) 6 (cond (has bits 256) 8
+   (cond (has bits 512) 9 (cond (has bits 2048) 11 0)))))
+
+abbrev pub entered : TrapContext → ℕ → ℕ → TrapContext
+entered cx i h = record cx { sepc = h; a0 = i; }
+
+abbrev pub saved : Signals → TrapContext → ℕ → Signals
+saved s cx i = record s {
+    pending = bit_and s.pending (bit_not 32 (bit i));
+    active = i;
+    backup = cx;
+}
+
+abbrev pub redirects : Signals → ℕ → Bool
+redirects s n = ltb n 32 && not (eqb (entry s.handlers n) 0)
+
+-- Exact transition for the entire scan, including zero-address actions.
+abbrev pub after : Signals → TrapContext → ℕ → Signals
+after s frame n =
+    let t = control s (ready s) n in
+    cond (redirects s n) (saved t frame n) t
+
+abbrev pub next_frame : Signals → TrapContext → ℕ → TrapContext
+next_frame s frame n = cond (redirects s n)
+    (entered frame n (entry s.handlers n)) frame
+
+abbrev pub DefaultFault : Signals → Type 0
+DefaultFault s = (s.handlers ≡ defaults 0) × (s.active ≡ 32)
+    × (s.frozen ≡ false) × (s.blocked ≡ 0)
+    × ((s.pending ≡ 16) ⊎ (s.pending ≡ 2048))

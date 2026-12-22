@@ -1,0 +1,60 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌≤◌, ◌<◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
+from native.Bool use eqb, ltb
+
+abbrev pub index : ℕ → ℕ → ℕ
+index head i = (head + i) % 32
+
+abbrev pub at : (ℕ → ℕ) → ℕ → ℕ → ℕ
+at cells head i = cells (index head i)
+
+-- 0 = complete (including EOF), 1 = wait, 2 = move one byte.
+abbrev pub choice : Bool → ℕ → Bool → ℕ → ℕ
+choice writing used alive left =
+    cond writing (cond (eqb used 32) 1 (cond (eqb left 0) 0 2))
+    (cond (eqb used 0) (cond alive 1 0) (cond (eqb left 0) 0 2))
+
+abbrev pub decision : Bool → ℕ → Bool → ℕ → Bool → ℕ
+decision writing used alive left valid =
+    let act = choice writing used alive left in
+    cond (eqb act 2) (cond valid 2 3) act
+
+-- Extensional streams. Only indices strictly below the associated length
+-- are observable. The queue is in logical order, starting at the ring head.
+pub record Stream : Type 0 where
+  pub writes : ℕ
+  pub reads : ℕ
+  pub used : ℕ
+  pub sent : ℕ → ℕ
+  pub received : ℕ → ℕ
+  pub queue : ℕ → ℕ
+
+abbrev pub empty : Stream
+empty = record {
+    writes = 0; reads = 0; used = 0;
+    sent = λ _. 0; received = λ _. 0; queue = λ _. 0;
+}
+
+-- W = R ++ Q, pointwise, with no unbounded assumptions on total traffic.
+abbrev pub FIFO : Stream → Type 0
+FIFO s = (s.used ≤ 32) × (s.reads + s.used ≡ s.writes)
+    × ((i : ℕ) → i < s.reads → s.received i ≡ s.sent i)
+    × ((j : ℕ) → j < s.used → s.queue j ≡ s.sent (s.reads + j))
+
+abbrev pub push : Stream → ℕ → Stream
+push s x = record s {
+    writes = s.writes + 1;
+    used = s.used + 1;
+    sent = λ i. cond (eqb i s.writes) x (s.sent i);
+    queue = λ i. cond (eqb i s.used) x (s.queue i);
+}
+
+abbrev pub pop : Stream → Stream
+pop s = record s {
+    reads = s.reads + 1;
+    used = s.used - 1;
+    received = λ i. cond (eqb i s.reads) (s.queue 0) (s.received i);
+    queue = λ i. s.queue (i + 1);
+}

@@ -1,0 +1,55 @@
+diff --git a/src/bin/ch7b_sig_tests.rs b/src/bin/ch7b_sig_tests.rs
+--- a/src/bin/ch7b_sig_tests.rs
++++ b/src/bin/ch7b_sig_tests.rs
+@@ -5,6 +5,10 @@ extern crate user_lib;
+
+ use user_lib::*;
++use core::sync::atomic::{AtomicBool, Ordering};
++
++static RECEIVED: AtomicBool = AtomicBool::new(false);
+
+ fn func() {
++    RECEIVED.store(true, Ordering::SeqCst);
+     println!("func triggered");
+     sigreturn();
+@@ -35,5 +39,10 @@ fn user_sig_test_kill() {
+
+ fn user_sig_test_multiprocsignals() {
++    // Handshake on a pipe so the child is alive and the handler installed
++    // regardless of which side of fork runs first.
++    let mut ready = [0; 2];
++    assert_eq!(pipe(&mut ready), 0);
+     let pid = fork();
++    assert!(pid >= 0);
+     if pid == 0 {
+         let mut new = SignalAction::default();
+@@ -43,5 +52,14 @@ fn user_sig_test_multiprocsignals() {
+             panic!("Sigaction failed!");
+         }
++        close(ready[0]);
++        assert_eq!(write(ready[1], &[1]), 1);
++        close(ready[1]);
++        while !RECEIVED.load(Ordering::SeqCst) {
++            yield_();
++        }
+     } else {
++        close(ready[1]);
++        assert_eq!(read(ready[0], &mut [0]), 1);
++        close(ready[0]);
+         if kill(pid as usize, SIGUSR1) < 0 {
+             println!("Kill failed!");
+@@ -49,5 +67,6 @@ fn user_sig_test_multiprocsignals() {
+         }
+         let mut exit_code = 0;
+-        wait(&mut exit_code);
++        assert_eq!(waitpid(pid as usize, &mut exit_code), pid);
++        assert_eq!(exit_code, 0);
+     }
+ }
+@@ -75,5 +94,5 @@ fn user_sig_test_restore() {
+ fn kernel_sig_test_ignore() {
+     sigprocmask(SignalFlags::SIGSTOP.bits() as u32);
+-    if kill(getpid() as usize, SignalFlags::SIGSTOP.bits()) < 0 {
++    if kill(getpid() as usize, SIGSTOP) < 0 {
+         println!("kill faild\n");
+         exit(-1);

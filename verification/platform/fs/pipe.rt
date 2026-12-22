@@ -1,0 +1,15 @@
+//! A full 32-byte backing array for the same ring cursor as on RV64.
+#[derive(Drop)]
+pub struct Buffer {
+    pub cells: [u8; 32],
+}
+
+impl crate::hal::fs::Cells for Buffer {
+    ghost array = { λ b i. specs.switch.entry b.cells i };
+
+    #[total]
+    fn get(&self, index: u64) -> u8 { self.cells[index as usize] }
+
+    #[total]
+    fn set(&mut self, index: u64, byte: u8) { self.cells[index as usize] = byte; }
+}

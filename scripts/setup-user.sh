@@ -29,3 +29,13 @@ else
     echo '补丁无法完整应用。请检查 user/ 的源码与本地改动，脚本没有覆盖或重置文件。' >&2
     exit 1
 fi
+
+# sigprocmask takes a bit set. kill takes the signal number itself.
+if git -C user apply --reverse --check < scripts/user-ch7.patch 2>/dev/null; then
+    echo 'user/ 已应用第七章信号测试补丁，跳过。'
+elif git -C user apply < scripts/user-ch7.patch; then
+    echo '已修正 ch7b_sig_tests 的信号编号和跨进程发送时序。'
+else
+    echo '第七章信号测试补丁无法应用，请检查 user/src/bin/ch7b_sig_tests.rs。' >&2
+    exit 1
+fi

@@ -1,0 +1,230 @@
+from Rattle.rcore.specs.Pipe use choice, at, index
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌≤◌, ◌<◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌, ◌↔◌
+from native.Bool use eqb, ltb
+from Rattle.rcore.specs.Pipe use Stream, empty, FIFO, push, pop
+
+from Rattle.rcore.specs.Files use Files, initial, pair, updated, Action, Free, set, child, exited,
+    existing, fresh, duplicate, connect, send, receive, close, alias, remove, transfer, unchanged
+from Rattle.rcore.specs.Directory use Namespace
+from Rattle.rcore.specs.Process use Family
+from Rattle.rcore.specs.Switch use State, Spaces
+from Rattle.rcore.specs.Vm use Pool
+from Rattle.rcore.specs.Walk use Words
+from Rattle.rcore.crate.proofs.System use Event, schedule, birth, terminate, collect, swap, memory
+from Rattle.rcore.crate.proofs.IoSystem use Run, file, kernel, done, evolve
+from std.List use List
+
+pub start : FIFO empty
+start = (grind, grind, λ i bound. grind, λ j bound. grind)
+
+pub append : {s : Stream} → FIFO s → s.used < 32 → (byte : ℕ) → FIFO (push s byte)
+append (bound, length, prefix, suffix) room byte =
+    (grind, grind, λ i old. grind (prefix i), λ j inside. grind (suffix j))
+
+pub remove_first : {s : Stream} → FIFO s → 0 < s.used → FIFO (pop s)
+remove_first (bound, length, prefix, suffix) present =
+    (grind, grind, λ i inside. grind (prefix i, suffix 0), λ j inside. grind (suffix (j + 1)))
+
+-- Interpret a concrete ring as a stream queue. These premises are the
+-- exact prefix, suffix, front and append postconditions of push and pop.
+abbrev pub Represents : Stream → (ℕ → ℕ) → ℕ → ℕ → Type 0
+Represents s cells head used = head < 32 × (used ≡ s.used)
+    × ((i : ℕ) → i < used → at cells head i ≡ s.queue i)
+
+pub enqueue : {s : Stream} {cells : ℕ → ℕ} {head used : ℕ} →
+    Represents s cells head used → (next : ℕ → ℕ) (x : ℕ) → at next head used ≡ x →
+    ((i : ℕ) → i < used → at next head i ≡ at cells head i) →
+    Represents (push s x) next head (used + 1)
+enqueue (h, u, bytes) next x tail retained =
+    (h, grind, λ i inside. grind (bytes i, retained i))
+
+pub dequeue : {s : Stream} {cells : ℕ → ℕ} {head used : ℕ} →
+    Represents s cells head used → 0 < used → (next : ℕ → ℕ) (x : ℕ) →
+    x ≡ at cells head 0 →
+    ((i : ℕ) → i < used - 1 → at next ((head + 1) % 32) i ≡ at cells head (i + 1)) →
+    (x ≡ (pop s).received s.reads) × Represents (pop s) next ((head + 1) % 32) (used - 1)
+dequeue (h, u, bytes) present next x front retained =
+    (grind (bytes 0), (grind, grind, λ i inside. grind (bytes (i + 1), retained i)))
+
+pub availability : (s : Stream) → FIFO s → (left : ℕ) → 0 < left →
+    (s.used + (32 - s.used) ≡ 32)
+    × (choice true s.used true left ≡ 1 ↔ s.used ≡ 32)
+    × (choice false s.used true left ≡ 1 ↔ s.used ≡ 0)
+    × (choice false s.used false left ≡ 0 ↔ s.reads ≡ s.writes)
+availability s (capacity, length, prefix, suffix) left positive = grind
+
+pub fresh_pair : (s : Files) (p r w : ℕ) → Free s p r → Free (set s p r (s.last + 1)) p w →
+    let t = pair s p r w in
+    (r < w) × (t.slot p r ≡ s.last + 1) × (t.slot p w ≡ s.last + 2)
+    × (t.writer (t.slot p r) ≡ t.slot p w) × (t.writer (t.slot p w) ≡ t.slot p w)
+    × (t.canRead (t.slot p r) ≡ true) × (t.canWrite (t.slot p w) ≡ true)
+    × (t.stream (t.slot p w) ≡ empty)
+fresh_pair s p r w (free, prior) (available, full) = grind (prior w)
+
+-- A pipe's writer identity is never reissued. In this single-threaded
+-- chapter a suspended writer still holds its source FD. Thus the slot
+-- test also accounts for such in-flight calls. No weak reference is an FD.
+abbrev pub Closed : Files → ℕ → Type 0
+Closed s id = 2 < id × id ≤ s.last × ((p fd : ℕ) → s.slot p fd ≢ id)
+
+abbrev pub Streams : Files → Type 0
+Streams s = (id : ℕ) → FIFO (s.stream id)
+
+pub boot : (d : Namespace) (size : ℕ → ℕ) (bytes : ℕ → ℕ → ℕ) → Streams (initial d size bytes)
+boot d size bytes id = start
+
+pub select : (b : Bool) (s t : Stream) → FIFO s → FIFO t → FIFO (cond b s t)
+select true s t x y = x
+select false s t x y = y
+
+pub action : {keys : List ℕ} {w : Words} {root p : ℕ} {s t : Files} →
+    Action keys w root p s t → Streams s → Streams t
+action (existing s key fd flags free nz ok) valid = valid
+action (fresh s key fd flags id free ok inside empty_slot nz unused) valid = valid
+action (duplicate s old fd active free) valid = valid
+action (connect s r b va free available fits mapped) valid = λ i.
+    select (eqb i (s.last + 2)) empty (s.stream i) start (valid i)
+action (send s fd id va byte slot high writer right mapped byte_ok room) valid = λ i.
+    select (eqb i id) (push (s.stream id) byte) (s.stream i)
+        (append {s = s.stream id} (valid id) room byte) (valid i)
+action (receive s fd id va byte high reader right mapped nonempty front) valid = λ i.
+    select (eqb i id) (pop (s.stream id)) (s.stream i)
+        (remove_first {s = s.stream id} (valid id) nonempty) (valid i)
+action (close s fd active) valid = valid
+action (alias s old key id inside vacant target nz used room) valid = valid
+action (remove s key id target nz used room) valid = valid
+action (transfer s r permit) valid = valid
+action (unchanged s) valid = valid
+
+pub scheduler : {m : Spaces} {pid : ℕ → ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} →
+    (event : Event m pid a f h b g k) (fork : Bool) (s : Files) →
+    Streams s → Streams (evolve event fork s)
+scheduler (schedule a b f h step same) fork s valid = valid
+scheduler (memory a f h k change keep) fork s valid = valid
+scheduler (birth a f h p c ctx running current parent free novel active step) fork s valid = valid
+scheduler (swap a f h p running current live novel active old step) fork s valid = valid
+scheduler (terminate a f h p code running current nz live old step) fork s valid = valid
+scheduler (collect a f h p c running current live edge dead) fork s valid = valid
+
+-- The same Run that preserves all process rows and directory entries
+-- also preserves the FIFO for every pipe at every finite prefix.
+pub streams : {m : Spaces} {pid : ℕ → ℕ} {keys : List ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} {s t : Files} →
+    Run m pid keys a f h s b g k t → Streams s → Streams t
+streams (done a f h s) valid = valid
+streams {s = s} (kernel event fork rest) valid = streams rest (scheduler event fork s valid)
+streams (file running live step rest) valid = streams rest (action step valid)
+
+-- After the last strong writer reference disappears the queue may shrink,
+-- but no fresh FD, fork, exec, PID reuse or switch can append to it again.
+abbrev pub Drains : Files → Files → ℕ → Type 0
+Drains s t id = Closed t id × ((t.stream id).writes ≡ (s.stream id).writes)
+    × ((t.stream id).sent ≡ (s.stream id).sent) × ((t.stream id).used ≤ (s.stream id).used)
+
+pub after_action : {keys : List ℕ} {w : Words} {root p : ℕ} {s t : Files} →
+    Action keys w root p s t → (id : ℕ) → Closed s id → Drains s t id
+after_action (existing s key fd flags free nz ok) id (high, bound, gone) =
+    ((high, grind, λ q n. grind (gone q n)), grind, grind, grind)
+after_action (fresh s key fd flags inode free ok inside vacant nz unused) id (high, bound, gone) =
+    ((high, grind, λ q n. grind (gone q n)), grind, grind, grind)
+after_action {p = p} (duplicate s old fd active free) id (high, bound, gone) =
+    ((high, bound, λ q n. grind (gone q n, gone p old)), grind, grind, grind)
+after_action (connect s r b va free available fits mapped) id (high, bound, gone) =
+    ((high, grind, λ q n. grind (gone q n)), grind, grind, grind)
+after_action {p = p} (send s fd channel va byte slot nz writer right mapped byte_ok room)
+        id (high, bound, gone) =
+    ((high, bound, gone), grind (gone p fd), grind (gone p fd), grind (gone p fd))
+after_action (receive s fd channel va byte nz reader right mapped nonempty front) id closed =
+    (closed, grind, grind, grind)
+after_action (close s fd active) id (high, bound, gone) =
+    ((high, bound, λ q n. grind (gone q n)), grind, grind, grind)
+after_action (alias s old key inode inside vacant target nz used room) id closed =
+    (closed, grind, grind, grind)
+after_action (remove s key inode target nz used room) id closed = (closed, grind, grind, grind)
+after_action (transfer s r permit) id closed = (closed, grind, grind, grind)
+after_action (unchanged s) id closed = (closed, grind, grind, grind)
+
+pub after_kernel : {m : Spaces} {pid : ℕ → ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} →
+    (event : Event m pid a f h b g k) (fork : Bool) (s : Files) →
+    (id : ℕ) → Closed s id → Drains s (evolve event fork s) id
+after_kernel (schedule a b f h step same) fork s id closed = (closed, grind, grind, grind)
+after_kernel (memory a f h k change keep) fork s id closed = (closed, grind, grind, grind)
+after_kernel (birth a f h p c ctx running current parent free novel active step)
+        fork s id (high, bound, gone) =
+    ((high, bound, λ q n. grind (gone q n, gone p n)), grind, grind, grind)
+after_kernel (swap a f h p running current live novel active old step) fork s id closed =
+    (closed, grind, grind, grind)
+after_kernel (terminate a f h p code running current nz live old step)
+        fork s id (high, bound, gone) =
+    ((high, bound, λ q n. grind (gone q n)), grind, grind, grind)
+after_kernel (collect a f h p c running current live edge dead) fork s id closed =
+    (closed, grind, grind, grind)
+
+pub drain : {m : Spaces} {pid : ℕ → ℕ} {keys : List ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} {s t : Files} →
+    Run m pid keys a f h s b g k t → (id : ℕ) → Closed s id → Drains s t id
+drain (done a f h s) id closed = (closed, grind, grind, grind)
+drain {s = s} (kernel event fork rest) id closed =
+    let (gone, fixed, same, less) = after_kernel event fork s id closed in
+    let (final, count, data_eq, limit) = drain rest id gone in
+    (final, grind, grind, grind)
+drain (file running live step rest) id closed =
+    let (gone, fixed, same, less) = after_action step id closed in
+    let (final, count, data_eq, limit) = drain rest id gone in
+    (final, grind, grind, grind)
+
+pub eof : {m : Spaces} {pid : ℕ → ℕ} {keys : List ℕ}
+    {a : State} {f : Family} {h : Pool} {b : State} {g : Family} {k : Pool} {s t : Files} →
+    Run m pid keys a f h s b g k t → Streams s → (id : ℕ) → Closed s id →
+    (left : ℕ) → 0 < left →
+    let q = t.stream id in
+    Closed t id × FIFO q
+    × (choice false q.used false left ≡ 0 ↔ q.reads ≡ (s.stream id).writes)
+    × (0 < q.used → choice false q.used false left ≡ 2)
+    × ((i : ℕ) → i < q.reads → q.received i ≡ (s.stream id).sent i)
+    × ((s.stream id).used ≡ 0 → q.used ≡ 0)
+eof path valid id closed left positive =
+    let (gone, count, same, less) = drain path id closed in
+    let ok = streams path valid id in
+    let (limit, length, prefix, suffix) = ok in
+    (gone, ok, grind, grind, λ i bound. grind (prefix i bound), grind)
+
+-- The platform samples Weak::strong_count only with the pipe borrowed.
+-- Every visible FD keeps the endpoint alive. After the last release a
+-- positive-length read can return zero only if the queue is drained.
+abbrev pub Writers : Files → ℕ → Bool → Type 0
+Writers s id alive = (alive ≡ false ↔ Closed s id)
+
+pub inherited : (s : Files) (p c old new : ℕ) → p ≢ c → 2 < s.slot p old →
+    let id = s.slot p old in
+    let t = exited (child (set s p new id) p c true) p in
+    (alive : Bool) → Writers t id alive → (t.stream id).used ≡ 0 →
+    (left : ℕ) → 0 < left →
+    (t.slot c new ≡ id) × (t.slot c old ≡ id) × (choice false 0 alive left ≡ 1)
+inherited s p c old new distinct nz alive observed empty_queue left positive =
+    let live : alive ≡ false → ⊥ = λ no. (observed.0 no).2 c new grind in
+    grind
+
+-- The byte sent by a successful write occurs exactly after the existing
+-- prefix. A read returns the next unread byte of that same stream.
+pub write_byte : (s : Files) (id byte : ℕ) → Streams s → (s.stream id).used < 32 →
+    let q = s.stream id in
+    let t = updated s id (push q byte) in
+    ((t.stream id).sent q.writes ≡ byte)
+    × ((i : ℕ) → i < q.writes → (t.stream id).sent i ≡ q.sent i)
+    × ((j : ℕ) → j ≢ id → t.stream j ≡ s.stream j)
+write_byte s id byte valid room = (grind, λ i old. grind, λ j other. grind)
+
+pub read_byte : (s : Files) (id byte : ℕ) → Streams s → 0 < (s.stream id).used →
+    byte ≡ (s.stream id).queue 0 →
+    let q = s.stream id in
+    let t = updated s id (pop q) in
+    (byte ≡ q.sent q.reads) × ((t.stream id).received q.reads ≡ byte)
+    × ((j : ℕ) → j ≢ id → t.stream j ≡ s.stream j)
+read_byte s id byte valid present front =
+    (grind ((valid id).3 0 present), grind, λ j other. grind)

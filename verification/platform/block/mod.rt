@@ -1,0 +1,63 @@
+//! A single watched sector at an arbitrary byte position. Input from
+//! another sector is supplied by the disk, not the client or kernel.
+use crate::hal::block::Queue;
+
+#[derive(Drop)]
+pub struct Disk {
+    pub capacity: u64,
+    pub watch: u64,
+    pub disk: u8,
+    pub host: u8,
+    pub dma: u8,
+    pub stage: u8,
+    pub sector: u64,
+    pub writing: bool,
+    pub other: u8,
+}
+
+impl Queue for Disk {
+    ghost sample = {
+        λ q. record {
+        capacity = q.capacity; watch = q.watch; disk = q.disk; host = q.host;
+        dma = q.dma; stage = q.stage; sector = q.sector; writing = q.writing;
+        }
+    };
+    ghost other = { λ q. q.other };
+
+    #[total]
+    fn inspect(&self) -> (u64, bool) {
+        (self.capacity, self.stage == 0)
+    }
+
+    #[total]
+    fn submit(&mut self, sector: u64, writing: bool, flags: u16) {
+        self.stage = 1;
+        self.sector = sector;
+        self.writing = writing;
+        if flags == 1 {
+            self.dma = self.host;
+        }
+    }
+
+    #[total]
+    fn wait(&mut self) {
+        if self.writing {
+            if self.watch == self.sector {
+                self.disk = self.dma;
+            }
+        } else if self.watch == self.sector {
+            self.dma = self.disk;
+        } else {
+            self.dma = self.other;
+        }
+        self.stage = 2;
+    }
+
+    #[total]
+    fn consume(&mut self) {
+        if !self.writing {
+            self.host = self.dma;
+        }
+        self.stage = 0;
+    }
+}

@@ -1,0 +1,54 @@
+//! Compose real signal operations with trap writeback and the sret model.
+use crate::hal::walk::PhysMem;
+use crate::kernel::signal::Signals;
+use crate::kernel::trap::{metadata, return_mappings, return_value, TrapContext};
+use crate::platform::switch::cpu::Cpu;
+use crate::platform::switch::trap;
+
+/// Follow the common epilogue through its next poll. Yield, fatal exit and
+/// delivery of another pending signal interrupt this direct sret path.
+/// All 37 frame words survive the common writeback. Recheck the mappings
+/// and private kernel metadata before using the restored PC and reply.
+#[total]
+pub fn resume<P: PhysMem>(
+    s: &mut Signals, frame: &mut TrapContext, cpu: &mut Cpu, mem: &P,
+    token: u64, id: u64, page: u64, bridge: u64, entry: u64,
+) -> bool
+    requires handler { s.old.active < 32 }
+    requires user { bit_and s.old.backup.sstatus 0x100 ≡ 0 }
+    requires supervisor { cpu.old.supervisor ≡ true × id < 3947580 }
+    ensures resumed {
+        (result ≡ true) ↔ (32 ≤ s.new.active × (s.new.frozen ≡ false ⊎ s.new.killed ≡ true)
+        × specs.signal.fatal s.new.pending ≡ 0
+        × specs.switch.Gate (P-PhysMem.words mem.now) token cpu.old.satp page bridge
+        × s.old.backup.kernel_satp ≡ cpu.old.satp × s.old.backup.trap_handler ≡ entry
+        × s.old.backup.kernel_sp + id * 69632 ≡ 0xffff_ffff_ffff_f000)
+    }
+    ensures interrupted { result ≡ false → cpu.new ≡ cpu.old }
+    ensures exact { result ≡ true → frame.new ≡ s.old.backup }
+    ensures returned { result ≡ true → specs.hart.Restored cpu.old s.old.backup token cpu.new }
+{
+    let value = s.restore(frame);
+    return_value(frame, value);
+    let (frozen, code) = s.poll(frame);
+    if frozen || code != 0 || s.active < 32 {
+        return false;
+    }
+    if !return_mappings(mem, token, cpu.satp, page, bridge)
+        || !metadata(frame, id, cpu.satp, entry) {
+        return false;
+    }
+    trap::restore(cpu, frame, token);
+    true
+}
+
+/// No nested delivery can overwrite a backup, even with an unmasked
+/// signal pending during the handler's next ECALL.
+#[total]
+pub fn deferred(s: &mut Signals, frame: &mut TrapContext, sig: u64)
+    requires active { s.old.active < 32 }
+    ensures same { s.new.active ≡ s.old.active × s.new.backup ≡ s.old.backup × frame.new ≡ frame.old }
+{
+    s.send(sig);
+    s.poll(frame);
+}

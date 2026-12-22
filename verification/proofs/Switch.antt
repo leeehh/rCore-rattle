@@ -1,0 +1,259 @@
+from native.Decide use ℕ_discrete
+from Rattle.rcore.specs.Switch use rank, Removed
+from native.Bool use ltb
+from std.Bool use cond
+from Rattle.rcore.specs.Switch use
+   Protected, Mapped, Gate, Spaces, trampoline, scratch, leaf, UserOwner, Metadata,
+   First, State, Live, Ready, Stable, Boot, cold, Step, Switches, publish, exec, park, exit, fetch, empty,
+   stay, advance, admit, replace, suspend, finish, dispatch, Queue, Enumerates
+from Rattle.rcore.specs.Hart use entered, pushed, Saved, InKernel
+from Rattle.rcore.specs.Walk use ppn
+from Rattle.rcore.specs.Hart use Context, Cpu, Resumed, Owns, Restored, TrapContext
+from Rattle.rcore.crate.proofs.Hart use unique_owner
+from Prim.Native.Nat use bit_and, ℕ, ◌-◌, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌≢◌
+
+pub initial : {m : Spaces} {c : Context} → Boot m c → Stable m (cold c)
+initial boot = (λ i h. grind, λ i j a b eq. grind, λ h. grind, boot, λ _. refl)
+
+pub preservation : {m : Spaces} {s t : State} → Stable m s → Step m s t → Stable m t
+preservation valid (publish s i c fresh bound owner separate) =
+    (λ j alive. grind (valid.0 j),
+     λ j k a b eq. grind (valid.1 j k, separate j, separate k),
+     λ running. grind (valid.2 running), valid.3, valid.4)
+preservation valid (exec s i running fresh stack) =
+    let old = valid.2 running in
+    (λ j alive. grind (valid.0 j, valid.0 s.current old.0),
+     λ j k a b eq. grind (valid.1 j k, valid.1 s.current k, valid.1 j s.current),
+     λ _. grind, valid.3, λ stop. grind)
+preservation valid (park s c running owner) =
+    (λ j alive. grind (valid.0 j alive), valid.1, λ h. grind, valid.3, λ _. refl)
+preservation valid (exit s running) =
+    (λ j alive. grind (valid.0 j),
+     λ j k a b eq. grind (valid.1 j k), λ h. grind, valid.3, λ _. refl)
+preservation valid (fetch s q j boot waiting queue first stack) =
+    let alive = (queue.0 j first.0).0 in
+    (valid.0, valid.1, λ _. (alive, (valid.0 (q.at j) alive).1), stack, λ stop. grind)
+preservation valid (empty s q waiting queue none) = valid
+
+-- Follows from strictness for earlier ranks, even if later scores tie.
+pub first_unique : {f : ℕ → ℕ} {n i j : ℕ} → First f n i → First f n j → i ≡ j
+first_unique {f} {n} {i} {j} a b =
+    grind (a.1 j b.0, b.1 i a.0, a.2 j, b.2 i)
+
+pub stable_prefix : {m : Spaces} {a b : State} →
+    Stable m a → Switches m a b → Stable m b
+stable_prefix valid (stay _) = valid
+stable_prefix valid (advance step rest) = stable_prefix (preservation valid step) rest
+
+pub permanent : {m : Spaces} {s t : State} {i : ℕ} →
+    s.mode i ≡ 2 → Step m s t → t.mode i ≡ 2
+permanent retired (publish s k c fresh bound owner separate) = grind
+permanent retired (exec s k running fresh stack) = grind
+permanent retired (park s c running owner) = retired
+permanent retired (exit s running) = grind
+permanent retired (fetch s q j boot waiting queue first stack) = retired
+permanent retired (empty s q waiting queue none) = retired
+
+pub no_revival : {m : Spaces} {a b : State} {i : ℕ} →
+    a.mode i ≡ 2 → Switches m a b → b.mode i ≡ 2
+no_revival retired (stay _) = retired
+no_revival {i = i} retired (advance step rest) =
+    no_revival {i = i} (permanent {i = i} retired step) rest
+
+-- No timer or syscall can execute a stale continuation. Distinct live
+-- images use distinct stack slots, even when PID and stack numbers differ.
+pub unique_execution : {m : Spaces} {a b : State} →
+    Stable m a → Switches m a b → b.running ≡ true →
+    Live b b.current × Owns trampoline (m.stack b.current) b.loaded ×
+    ((i : ℕ) → Live b i → Owns trampoline (m.stack i) b.loaded → i ≡ b.current)
+unique_execution {m} {a} {b} stable path active =
+    let good = stable_prefix stable path in
+    let (alive, own) = good.2 active in
+    (alive, own, λ i valid belongs.
+        good.1 i b.current valid alive (unique_owner {ctx = b.loaded} belongs own))
+
+pub stale_cannot_resume : {m : Spaces} {a b : State} {i : ℕ} →
+    Stable m a → a.mode i ≡ 2 → Switches m a b → b.running ≡ true → b.current ≢ i
+stale_cannot_resume {i = i} stable retired path active same =
+    grind ((unique_execution stable path active).0, no_revival {i = i} retired path)
+
+pub idle_execution : {m : Spaces} {a b : State} →
+    Stable m a → Switches m a b → b.running ≡ false →
+    Boot m b.loaded × ((i : ℕ) → Live b i → Owns trampoline (m.stack i) b.loaded → ⊥)
+idle_execution {m} {a} {b} stable path idle =
+    let good = stable_prefix stable path in
+    let boot : Boot m b.loaded = grind (good.4 idle) in
+    (boot, λ i valid owner. omega ((good.0 i valid).0))
+
+-- A suspended image cannot have its slot overwritten by dispatching,
+-- replacing or retiring another process, even if its old PID is reused.
+pub slot_unchanged : {m : Spaces} {s t : State} {i : ℕ} →
+    Ready s i → Step m s t → t.saved i ≡ s.saved i
+slot_unchanged ready (publish s j c fresh fits own separate) = grind
+slot_unchanged ready (exec s j active fresh stack) = grind
+slot_unchanged ready (park s c active own) = grind
+slot_unchanged ready (exit s active) = refl
+slot_unchanged ready (fetch s q j boot idle queue first stack) = refl
+slot_unchanged ready (empty s q idle queue none) = refl
+
+pub data Waiting (m : Spaces) (i : ℕ) : State → State → Type 0 where
+  end : (s : State) → Waiting m i s s
+  pass : {s t u : State} → Ready s i → Step m s t → Waiting m i t u → Waiting m i s u
+
+pub preserved : {m : Spaces} {i : ℕ} {s t : State} →
+    Waiting m i s t → t.saved i ≡ s.saved i
+preserved (end _) = refl
+preserved {i = i} (pass ready step rest) =
+    grind (slot_unchanged {i = i} ready step, preserved rest)
+
+-- Both self-yield and resumption after any number of other dispatches.
+pub continuation : {m : Spaces} (s t : State) (saved boot : Context) →
+    Waiting m s.current (suspend s saved) t →
+    (dispatch t s.current boot).loaded ≡ saved
+continuation s t saved boot waiting = grind (preserved waiting)
+
+-- The trap page selected through the active satp has one physical owner.
+-- Neither an equal scratch VA nor an equal user PC implies the same task.
+pub unique_user : {m : Spaces} {i j : ℕ} {h : Cpu} →
+    UserOwner m i h → UserOwner m j h → i ≡ j
+unique_user one two = grind
+
+pub separate_traps : {m : Spaces} {s : State} {i j : ℕ} →
+    Protected m s → Live s i → Live s j → i ≢ j →
+    (m.trap_ppn i ≢ m.trap_ppn j) × (m.token i ≢ m.token j)
+separate_traps {m} {s} {i} {j} protected left right distinct =
+    let x = protected.1 i left in
+    let y = protected.1 j right in
+    (λ same. distinct grind, λ same. distinct grind)
+
+-- Selection comes from the scheduling trace, the return token from the
+-- selected TCB and the final registers from the trampoline restore contract.
+pub user_execution : {a b : State}
+    {m : Spaces} {before h user : Cpu} {frames : ℕ → TrapContext} →
+    Stable m a → Switches m a b →
+    b.running ≡ true → Protected m b → before.supervisor ≡ true →
+    before.satp ≡ m.kernel → before.synced ≡ true → Resumed before b.loaded h →
+    Restored h (frames (ppn (leaf m (m.token b.current) scratch).1)) (m.token b.current) user →
+    Live b b.current × InKernel trampoline (m.stack b.current) h
+    × (h.satp ≡ m.kernel) × (h.synced ≡ true)
+    × UserOwner m b.current user
+    × (user.sp ≡ (frames (m.trap_ppn b.current)).sp)
+    × (user.pc ≡ (frames (m.trap_ppn b.current)).sepc)
+    × (user.a0 ≡ (frames (m.trap_ppn b.current)).a0)
+    × ((i : ℕ) → UserOwner m i user → i ≡ b.current)
+user_execution {a} {b} {m} {before} {h} {user} {frames}
+               stable path active protected kernel satp synced resumed restored =
+    let (alive, owner, unique) = unique_execution stable path active in
+    let mapping = protected.1 b.current alive in
+    let own : UserOwner m b.current user = grind in
+    (alive, grind, grind, grind, own, grind, grind, grind, λ i claimant. unique_user {m = m} {h = user} claimant own)
+
+-- The active Trap page and the kernel direct map name the same frame.
+-- Entering supervisor mode still uses the user root until save has read
+-- all three protected words. The pending register write ends with sfence.
+pub kernel_entry : {m : Spaces} {i cause tval : ℕ} {u : Cpu}
+    {frames : ℕ → TrapContext} {saved : TrapContext} →
+    UserOwner m i u → Metadata m i (frames (m.trap_ppn i)) →
+    Saved (entered u cause tval) (frames (ppn (leaf m u.satp u.sscratch).1)) saved →
+    let k = pushed (entered u cause tval) (frames (ppn (leaf m u.satp u.sscratch).1))
+    in InKernel trampoline (m.stack i) k × (k.satp ≡ m.kernel) × (k.synced ≡ true)
+      × (k.pc ≡ bit_and m.handler 0xffff_ffff_ffff_fffe) × Metadata m i saved
+kernel_entry owner protected save = grind
+
+-- Checking all live preparations establishes the mapping part of S2.
+-- The frame allocator independently accounts for the private Trap page.
+pub checked_roots : {m : Spaces} {s : State} {p : ℕ} → Live s p →
+    ((i : ℕ) → Live s i →
+      Gate m.words (m.token i) m.kernel (m.trap_ppn i) m.bridge) →
+    ((i : ℕ) → Live s i → m.owner (m.trap_ppn i) ≡ i) →
+    Protected m s
+checked_roots {p = p} nonempty gate owner =
+    (grind (gate p nonempty), λ i bound. grind (gate i bound, owner i bound))
+
+-- The Rust dequeue postcondition, interpreted over a queue of image keys.
+-- The removed key becomes Running. Every other runnable key remains in
+-- the queue exactly once at its shifted rank.
+pub after_fetch : {s : State} {q t : Queue} {k : ℕ} {boot : Context} →
+    s.running ≡ false → Enumerates s q → First q.score q.count k →
+    t.count + 1 ≡ q.count → Removed k t.count q.at t.at →
+    Enumerates (dispatch s (q.at k) boot) t
+after_fetch {s} {q} {t} {k} {boot} idle all first size moved =
+    (λ j bound. grind (moved j bound, all.0 (rank k j), all.1 (rank k j) k),
+     λ j i a b same. grind (moved j a, moved i b, all.1 (rank k j) (rank k i)),
+     λ i alive.
+        let (j, valid, at) = all.2 i (grind) in
+        let to = cond (ltb j k) j (j - 1) in
+        (to, grind, grind (moved to)))
+
+abbrev pub Appended : Queue → ℕ → Queue → Type 0
+Appended q i t = (t.count ≡ q.count + 1) × (t.at q.count ≡ i)
+    × ((j : ℕ) → j < q.count → t.at j ≡ q.at j)
+
+-- Enqueuing is the dual of stable removal. The argument works both for
+-- a suspended current process and a freshly initialized child.
+pub appended : {s r : State} {q t : Queue} {i : ℕ} →
+    Enumerates s q → Appended q i t → Ready r i → (Ready s i → ⊥) →
+    ((j : ℕ) → j ≢ i → Ready s j → Ready r j) →
+    ((j : ℕ) → j ≢ i → Ready r j → Ready s j) →
+    Enumerates r t
+appended {s} {r} {q} {t} {i} prev add last absent keep back =
+    (λ j bound. grind (add.2 j, prev.0 j, keep (q.at j)),
+     λ j k a b same. grind (add.2 j, add.2 k, prev.1 j k, prev.0 j, prev.0 k),
+     covered)
+  where
+    covered : (p : ℕ) → Ready r p → ((k : ℕ) × (k < t.count) × (t.at k ≡ p))
+    covered p valid = decide (ℕ_discrete p i)
+      where
+        decide : Dec (p ≡ i) → ((k : ℕ) × (k < t.count) × (t.at k ≡ p))
+        decide (yes same) = (q.count, grind, grind)
+        decide (no other) =
+            let (k, bound, found) = prev.2 p (back p other valid) in
+            (k, grind, grind (add.2 k bound))
+
+pub after_yield : {s : State} {q t : Queue} {c : Context} →
+    s.running ≡ true → Live s s.current →
+    Enumerates s q → Appended q s.current t → Enumerates (suspend s c) t
+after_yield {s} {q} {t} {c} running live queue push =
+    appended {s = s} {r = suspend s c} {q = q} {t = t} {i = s.current} queue push grind grind (λ j ne ready. grind) (λ j ne ready. grind)
+
+pub after_birth : {s : State} {q t : Queue} {i : ℕ} {c : Context} →
+    s.mode i ≡ 0 → (s.running ≡ true → Live s s.current) →
+    Enumerates s q → Appended q i t → Enumerates (admit s i c) t
+after_birth {s} {q} {t} {i} {c} fresh current queue push =
+    appended {s = s} {r = admit s i c} {q = q} {t = t} {i = i} queue push grind grind (λ j ne ready. grind) (λ j ne ready. grind)
+
+pub after_exit : {s : State} {q : Queue} →
+    s.running ≡ true → Enumerates s q → Enumerates (finish s) q
+after_exit {s} {q} running queue =
+    (λ j bound. grind (queue.0 j bound), queue.1, λ i live. queue.2 i grind)
+
+pub after_exec : {s : State} {q : Queue} {i : ℕ} →
+    s.running ≡ true → s.mode i ≡ 0 → Enumerates s q → Enumerates (replace s i) q
+after_exec {s} {q} {i} running fresh queue =
+    (λ j bound. grind (queue.0 j bound), queue.1, λ j live. queue.2 j grind)
+
+pub no_candidate : {s : State} {q : Queue} →
+    s.running ≡ false → Enumerates s q → q.count ≡ 0 → (i : ℕ) → Live s i → ⊥
+no_candidate idle queue none i live =
+    let (index, bound, at) = queue.2 i grind in grind
+
+-- The postconditions of task::fetch and the actual idle-to-task transfer
+-- imply a valid dispatch, including preservation of the complete queue.
+pub scheduled : {m : Spaces} {s : State} {q t : Queue} {k : ℕ}
+    {boot : Context} {before after : Cpu} →
+    Stable m s → s.running ≡ false → Enumerates s q →
+    First q.score q.count k → t.count + 1 ≡ q.count → Removed k t.count q.at t.at →
+    Boot m boot → before.supervisor ≡ true →
+    Resumed before (s.saved (q.at k)) after →
+    let b = dispatch s (q.at k) boot in
+    Step m s b × Stable m b × Enumerates b t × InKernel trampoline (m.stack (q.at k)) after
+scheduled {m} {s} {q} {t} {k} {boot} {before} {after}
+          stable idle queue first size removed stack kernel resumed =
+    let step : Step m s (dispatch s (q.at k) boot) = fetch s q k boot idle queue first stack in
+    let valid = preservation stable step in
+    let ready = after_fetch {s = s} {q = q} {t = t} {k = k} {boot = boot}
+                    idle queue first size removed in
+    (step, valid, ready, grind (valid.2 refl))
