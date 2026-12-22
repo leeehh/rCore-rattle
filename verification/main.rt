@@ -1,0 +1,15 @@
+#![targets("x86_64-linux")]
+pub mod hal;
+pub mod kernel;
+pub mod verified;
+pub mod lang_items;
+pub mod intrinsics;
+mod platform;
+mod properties;
+
+#[total]
+fn main() {
+    let (mut port, start, end) = platform::Model::at_boot();
+    kernel::boot::run(&mut port, start, end);
+    platform::start(port);
+}

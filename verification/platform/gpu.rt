@@ -1,0 +1,33 @@
+use crate::hal::gpu::Display;
+
+#[derive(Drop)]
+pub struct Gpu {
+    pub base: u64, pub len: u64, pub mapped: bool, pub start: u64,
+    pub end: u64, pub delta: u64, pub flags: u8, pub dirty: bool,
+}
+
+impl Display for Gpu {
+    ghost base = { λ g. g.base };
+    ghost bytes = { λ g. g.len };
+    ghost mapped = { λ g. g.mapped };
+    ghost user = { λ g. g.start };
+    ghost stop = { λ g. g.end };
+    ghost offset = { λ g. g.delta };
+    ghost flags = { λ g. g.flags };
+    ghost dirty = { λ g. g.dirty };
+
+    #[total]
+    fn framebuffer(&self) -> (u64, u64) { (self.base, self.len) }
+
+    #[total]
+    fn map(&mut self, start: u64, end: u64, delta: u64, perm: u8) {
+        self.mapped = true;
+        self.start = start;
+        self.end = end;
+        self.delta = delta;
+        self.flags = perm;
+    }
+
+    #[total]
+    fn flush(&mut self) { self.dirty = false; }
+}

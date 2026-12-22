@@ -1,0 +1,38 @@
+use crate::kernel::net;
+use crate::platform::net::Pair;
+use crate::platform::fifo::Items;
+
+#[total]
+pub fn datagram(ip: u32, one: u64, two: u64) {
+    let a = net::endpoint(ip, 2000, 26099);
+    let b = net::endpoint(ip, 2001, 26099);
+    let rows = Pair { left: a, right: b };
+    let hit = net::first(&rows, net::endpoint(ip, 2001, 26099));
+    let miss = net::first(&rows, net::endpoint(ip, 2001, 26098));
+    prove! { hit ≡ 1 × miss ≡ 2 };
+    let mut q = Items { size: 0, first: 0, second: 0, value: one };
+    crate::kernel::fifo::enqueue(&mut q);
+    q.value = two;
+    crate::kernel::fifo::enqueue(&mut q);
+    let found = crate::kernel::fifo::dequeue(&mut q);
+    let off = net::fragment(20, 0, 3);
+    let truncated = net::fragment(20, off, 7);
+    prove! { found ≡ true × q.value ≡ one × truncated ≡ 10 };
+    let next = crate::kernel::fifo::dequeue(&mut q);
+    let empty = crate::kernel::fifo::dequeue(&mut q);
+    prove! { next ≡ true × q.value ≡ two × empty ≡ false };
+}
+
+#[total]
+pub fn passive_open(port: u16) {
+    let mut waiting = true;
+    let table = Pair { left: net::listener(port, false), right: net::listener(port, waiting) };
+    let action = net::tcp(true, false, false, 0);
+    let slot = net::first(&table, net::listener(port, true));
+    prove! { action ≡ 1 × slot ≡ 1 };
+    let once = net::claim(&mut waiting);
+    let repeated = net::claim(&mut waiting);
+    let ack = net::tcp(false, false, true, 0);
+    let fin = net::tcp(false, true, true, 0);
+    prove! { once ≡ true × repeated ≡ false × ack ≡ 0 × fin ≡ 2 };
+}

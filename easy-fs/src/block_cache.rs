@@ -1,3 +1,4 @@
+use crate::verified::cache::{self, Line, Slots};
 use super::{BlockDevice, BLOCK_SZ};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -109,11 +110,19 @@ impl BlockCache {
     }
 
     pub fn sync(&mut self) {
-        if self.modified {
-            self.modified = false;
-            self.block_device
-                .write_block(self.block_id, self.cache.as_ref());
-        }
+        cache::sync(self);
+    }
+}
+
+impl Line for BlockCache {
+    fn modified(&self) -> bool {
+        self.modified
+    }
+    fn write_back(&mut self) {
+        self.block_device.write_block(self.block_id, self.cache.as_ref());
+    }
+    fn clean(&mut self) {
+        self.modified = false;
     }
 }
 
@@ -122,11 +131,15 @@ impl Drop for BlockCache {
         self.sync()
     }
 }
-
-const BLOCK_CACHE_SIZE: usize = 16;
-
 pub struct BlockCacheManager {
     queue: VecDeque<(usize, Arc<Mutex<BlockCache>>)>,
+}
+
+impl Slots for BlockCacheManager {
+    fn entry(&self, index: u64) -> (u64, bool) {
+        let (id, handle) = &self.queue[index as usize];
+        (*id as u64, Arc::strong_count(handle) != 1)
+    }
 }
 
 impl BlockCacheManager {
@@ -141,31 +154,18 @@ impl BlockCacheManager {
         block_id: usize,
         block_device: Arc<dyn BlockDevice>,
     ) -> Arc<Mutex<BlockCache>> {
-        if let Some(pair) = self.queue.iter().find(|pair| pair.0 == block_id) {
-            Arc::clone(&pair.1)
-        } else {
-            // substitute
-            if self.queue.len() == BLOCK_CACHE_SIZE {
-                // from front to tail
-                if let Some((idx, _)) = self
-                    .queue
-                    .iter()
-                    .enumerate()
-                    .find(|(_, pair)| Arc::strong_count(&pair.1) == 1)
-                {
-                    self.queue.drain(idx..=idx);
-                } else {
-                    panic!("Run out of BlockCache!");
-                }
+        let (decision, index) = cache::select(self, self.queue.len() as u64, block_id as u64);
+        match decision {
+            0 => return self.queue[index as usize].1.clone(),
+            1 => {}
+            2 => {
+                self.queue.remove(index as usize).unwrap();
             }
-            // load block into mem and push back
-            let block_cache = Arc::new(Mutex::new(BlockCache::new(
-                block_id,
-                Arc::clone(&block_device),
-            )));
-            self.queue.push_back((block_id, Arc::clone(&block_cache)));
-            block_cache
+            _ => panic!("Run out of BlockCache!"),
         }
+        let line = Arc::new(Mutex::new(BlockCache::new(block_id, block_device)));
+        self.queue.push_back((block_id, line.clone()));
+        line
     }
 }
 

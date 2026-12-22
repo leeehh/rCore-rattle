@@ -1,0 +1,39 @@
+use crate::kernel::block;
+use crate::platform::block::{Command, Entry};
+
+#[total]
+pub fn io(token: u16, old: u8, new: u8, asynchronous: bool) {
+    let mut send = Command {
+        phase:0, token, status:true, writing:true, host:new, disk:old,
+    };
+    let ok = block::transfer(&mut send, asynchronous);
+    prove! { ok ≡ true × send.disk ≡ new };
+    let mut read = Command {
+        phase:0, token, status:true, writing:false, host:0, disk:send.disk,
+    };
+    let read_ok = block::transfer(&mut read, asynchronous);
+    prove! { read_ok ≡ true × read.host ≡ new };
+}
+
+#[total]
+pub fn irq(token: u16, old: u16) {
+    let mut queue = Entry { available:true, head:token, notifying:false, last:old };
+    let woke = block::service(&mut queue);
+    prove! { woke ≡ true × queue.last ≡ token };
+}
+
+#[total]
+pub fn layout(index: u16, base: u64, buf: u64, status: u64, out: bool)
+    requires { index < 5 × base + 8192 < 0x88000000 }
+{
+    let chain = block::chain(index);
+    let start = base + chain.1 as u64;
+    let header = block::descriptor(chain.0, 0, start, buf, status, out);
+    let body = block::descriptor(chain.0, 1, start, buf, status, out);
+    let response = block::descriptor(chain.0, 2, start, buf, status, out);
+    let recovered = block::slot(chain.0 as u32);
+    prove! { recovered.0 ≡ true × recovered.1 ≡ index };
+    prove! { header.0 ≡ specs.block.header base chain.0 × header.0 + 16 ≤ base + 4096 };
+    prove! { header.3 + 1 ≡ body.3 × body.3 < 16 × response.3 ≡ 0 };
+    prove! { header.2 ≡ 1 × body.2 ≡ cond out 1 3 × response.2 ≡ 2 };
+}

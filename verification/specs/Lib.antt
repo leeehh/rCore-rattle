@@ -1,0 +1,62 @@
+pub mod Walk
+pub use Rattle.rcore.specs.Walk as walk
+pub mod Pipe
+pub use Rattle.rcore.specs.Pipe as pipe
+pub mod Gpu
+pub use Rattle.rcore.specs.Gpu as gpu
+pub mod Net
+pub use Rattle.rcore.specs.Net as net
+pub mod Input
+pub use Rattle.rcore.specs.Input as input
+pub mod Syscall
+pub use Rattle.rcore.specs.Syscall as syscall
+pub mod Trap
+pub use Rattle.rcore.specs.Trap as trap
+pub mod Interrupt
+pub use Rattle.rcore.specs.Interrupt as interrupt
+pub mod Block
+pub use Rattle.rcore.specs.Block as block
+pub mod Storage
+pub use Rattle.rcore.specs.Storage as storage
+pub mod Sync
+pub use Rattle.rcore.specs.Sync as sync
+from Prim.Native.Nat use ℕ, ◌*◌, ◌/◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use cond, ◌&&◌, true, false
+
+-- Pointwise memory specification, including both sides of the frame.
+abbrev pub cleared : ℕ → ℕ → ℕ → ℕ → ℕ
+cleared start end address old = cond (leb start address && ltb address end) 0 old
+
+-- The order is enforced on the calls themselves. A port starts cold.
+abbrev pub cold : ℕ
+cold = 0
+abbrev pub dtb : ℕ
+dtb = 1
+abbrev pub memory : ℕ
+memory = 2
+abbrev pub uart : ℕ
+uart = 3
+abbrev pub logging : ℕ
+logging = 4
+abbrev pub graphics : ℕ
+graphics = 5
+abbrev pub keyboard : ℕ
+keyboard = 6
+abbrev pub mouse : ℕ
+mouse = 7
+abbrev pub trap_ready : ℕ
+trap_ready = 8
+abbrev pub timer_enabled : ℕ
+timer_enabled = 9
+abbrev pub armed : ℕ
+armed = 10
+abbrev pub plic : ℕ
+plic = 11
+abbrev pub mounted : ℕ
+mounted = 12
+abbrev pub init_ready : ℕ
+init_ready = 13
+abbrev pub runnable : ℕ
+runnable = 14

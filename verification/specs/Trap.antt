@@ -1,0 +1,117 @@
+pub from native.List use get_or
+from Prim.Native.Nat use ℕ, bit_and, bit_or, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.Path use ◌≡◌
+
+-- The top bit of scause distinguishes a timer interrupt from a load fault.
+abbrev pub action : ℕ → Bool → ℕ
+action cause supervisor =
+    cond (eqb cause 0x8000_0000_0000_0005) 4
+   (cond (eqb cause 0x8000_0000_0000_0009) 5
+   (cond supervisor 0
+   (cond (eqb cause 8) 1
+   (cond (eqb cause 2) 3
+   (cond (eqb cause 1) 2
+   (cond (eqb cause 12) 2
+   (cond (eqb cause 5) 2
+   (cond (eqb cause 7) 2
+   (cond (eqb cause 13) 2
+   (cond (eqb cause 15) 2 0))))))))))
+
+-- Interrupt effect stages: 0 untouched, 1 rearmed, 2 drained, 3 preempted,
+-- 4 external interrupt handled. Stage 1 cannot be a normal return point.
+abbrev pub effect : ℕ → Bool → ℕ
+effect cause supervisor =
+    cond (eqb cause 0x8000_0000_0000_0005) (cond supervisor 2 3)
+   (cond (eqb cause 0x8000_0000_0000_0009) 4 0)
+
+abbrev pub save : ℕ → Bool → Bool → Bool
+save depth saved sie = cond (eqb depth 0) sie saved
+
+abbrev pub restore : ℕ → Bool → Bool
+restore depth saved = eqb depth 1 && saved
+
+-- S10 projection of one uninterrupted supervisor continuation.
+-- The model tracks sstatus.SIE separately from the saved outer mask.
+pub record Kernel : Type 0 where
+  pub owner : ℕ
+  pub root : ℕ
+  pub pc : ℕ
+  pub sp : ℕ
+  pub enabled : Bool
+  pub depth : ℕ
+  pub saved : Bool
+  pub registers : ℕ → ℕ
+
+abbrev pub Ambient : Bool → Kernel → Type 0
+Ambient b s = (s.depth ≡ 0 → s.enabled ≡ b)
+    × (0 < s.depth → s.enabled ≡ false × s.saved ≡ b)
+
+abbrev pub mask : Kernel → Kernel
+mask s = record s {
+    depth = s.depth + 1; enabled = false;
+    saved = save s.depth s.saved s.enabled;
+}
+
+abbrev pub unmask : Kernel → Kernel
+unmask s = record s {
+    depth = s.depth - 1;
+    enabled = restore s.depth s.saved;
+}
+
+-- Hardware moves SIE to SPIE and clears SIE. __alltraps_k reserves 34 words,
+-- including slots for sstatus and sepc. RV64 omits x0, sp and tp in the stores.
+pub record Saved : Type 0 where
+  pub base : ℕ
+  pub sepc : ℕ
+  pub spie : Bool
+  pub words : ℕ → ℕ
+
+abbrev pub push : Kernel → Saved
+push s = record {
+    base = s.sp - 272; sepc = s.pc; spie = s.enabled;
+    words = λ i. cond (eqb i 0) 0 (cond (eqb i 2) 0 (cond (eqb i 4) 0 (s.registers i)));
+}
+
+-- The assembly restores sp arithmetically. x0 is always zero and tp must
+-- be preserved by the platform. Other scratch register changes are immaterial.
+abbrev pub pop : Kernel → Saved → Kernel
+pop s f = record s {
+    sp = f.base + 272; pc = f.sepc; enabled = f.spie;
+    registers = λ i. cond (eqb i 0) 0
+        (cond (eqb i 2) (f.base + 272) (cond (eqb i 4) (s.registers 4) (f.words i)));
+}
+
+-- For a preemption a different continuation may run. The other effects
+-- may wake tasks but do not switch stacks, so the same frame is restored.
+abbrev pub service : Kernel → ℕ → Kernel → Kernel
+service s cause other = cond (eqb (effect cause true) 3) other (pop s (push s))
+
+abbrev pub Well : Kernel → Type 0
+Well s = s.registers 0 ≡ 0 × s.registers 2 ≡ s.sp
+
+abbrev pub Same : Kernel → Kernel → Type 0
+Same s t = (t.owner ≡ s.owner) × (t.root ≡ s.root) × (t.pc ≡ s.pc)
+    × (t.sp ≡ s.sp) × ((i : ℕ) → i < 32 → t.registers i ≡ s.registers i)
+
+pub data Step : Kernel → Kernel → Type 0 where
+  enter : (s : Kernel) → s.depth + 1 < 0x1_0000_0000_0000_0000 → Step s (mask s)
+  leave : (s : Kernel) → 0 < s.depth → Step s (unmask s)
+  irq : (s other : Kernel) (cause : ℕ) → s.enabled ≡ true → 272 ≤ s.sp →
+      0 < action cause true → Step s (service s cause other)
+
+pub data Run : Kernel → Kernel → Type 0 where
+  stop : (s : Kernel) → Run s s
+  more : {s t u : Kernel} → Step s t → Run t u → Run s u
+
+-- Saved status on U→S and S→S trap delivery.
+-- This is the SIE/SPIE/SPP projection, with all other status bits stable.
+abbrev pub csr_entry : ℕ → Bool → ℕ
+csr_entry s supervisor = bit_or (bit_and s 0xffff_ffff_ffff_fedd)
+    (cond supervisor (cond (eqb (bit_and s 2) 0) 0x100 0x120)
+                     (cond (eqb (bit_and s 2) 0) 0 0x20))
+
+abbrev pub csr_return : ℕ → ℕ
+csr_return s = bit_or (bit_and s 0xffff_ffff_ffff_fedd)
+    (cond (eqb (bit_and s 32) 0) 0x20 0x22)

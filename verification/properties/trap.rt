@@ -1,0 +1,52 @@
+use crate::kernel::trap;
+use crate::platform::trap::Handler;
+
+#[total]
+pub fn nested(m: &mut trap::Mask, sie: bool)
+    requires open { m.old.depth ≡ 0 }
+    ensures closed { m.new.depth ≡ 0 }
+{
+    trap::enter(m, sie);
+    trap::enter(m, false);
+    let early = trap::leave(m);
+    prove! { early ≡ false };
+    let outer = trap::leave(m);
+    prove! { outer ≡ sie };
+}
+
+#[total]
+pub fn handlers() {
+    let mut user = Handler { stage: 0 };
+    let mut kernel = Handler { stage: 0 };
+    let mut device = Handler { stage: 0 };
+    let u = trap::dispatch(&mut user, 0x8000_0000_0000_0005, false);
+    let k = trap::dispatch(&mut kernel, 0x8000_0000_0000_0005, true);
+    let x = trap::dispatch(&mut device, 0x8000_0000_0000_0009, true);
+    prove! { u ≡ 4 × k ≡ 4 × x ≡ 5 };
+    prove! { user.stage ≡ 3 × kernel.stage ≡ 2 × device.stage ≡ 4 };
+}
+
+/// On either supported interrupt, the kernel resumes with SIE set.
+/// The assembly boundary retains the saved status and the stack frame.
+#[total]
+pub fn interrupt(status: u64, cause: u64)
+    requires enabled { bit_and status 2 ≡ 2 }
+    requires supported { 0 < specs.trap.action cause true }
+{
+    let saved = crate::platform::trap::interrupt_entry(status, true);
+    prove! { bit_and saved 0x122 ≡ 0x120 × bit_and saved 32 ≡ 32 };
+    let mut h = Handler { stage: 0 };
+    let action = trap::dispatch(&mut h, cause, true);
+    prove! { (action ≡ 4 × h.stage ≡ 2) ⊎ (action ≡ 5 × h.stage ≡ 4) };
+    let restored = crate::platform::trap::interrupt_return(saved);
+    prove! { bit_and restored 2 ≡ 2 };
+}
+
+/// U-mode traps save SPP=0. This property covers an unchanged saved status.
+#[total]
+pub fn user(status: u64) {
+    let saved = crate::platform::trap::interrupt_entry(status, false);
+    prove! { bit_and saved 0x102 ≡ 0 };
+    let restored = crate::platform::trap::interrupt_return(saved);
+    prove! { bit_and restored 0x120 ≡ 0x20 };
+}

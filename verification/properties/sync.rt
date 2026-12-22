@@ -1,0 +1,44 @@
+//! Exercise the production admission, handoff, notification and resume paths.
+use crate::platform::sync::{Pair, Ticket};
+use crate::kernel::sync;
+
+#[total]
+pub fn handoff(a: u64, b: u64) {
+    let mut q = Pair { size: 0, first: 0, second: 0, caller: a, selected: 0, granted: false };
+    let mut held = true;
+    let first = sync::lock(&mut q, &mut held, true);
+    q.caller = b;
+    let second = sync::lock(&mut q, &mut held, true);
+    prove! { first ≡ 2 × second ≡ 2 × q.first ≡ a × q.second ≡ b };
+    sync::unlock(&mut q, &mut held);
+    prove! { held ≡ true × q.selected ≡ a × q.granted ≡ true × q.first ≡ b };
+    let spin = sync::lock(&mut q, &mut held, false);
+    prove! { spin ≡ 1 × q.size ≡ 1 };
+    sync::unlock(&mut q, &mut held);
+    prove! { held ≡ true × q.selected ≡ b × q.granted ≡ true × q.size ≡ 0 };
+    sync::unlock(&mut q, &mut held);
+    prove! { held ≡ false };
+}
+
+#[total]
+pub fn rendezvous(id: u64) {
+    let mut q = Pair { size: 0, first: 0, second: 0, caller: id, selected: 0, granted: false };
+    let mut count = sync::initial(0);
+    let early = sync::down(&mut q, &mut count);
+    prove! { early ≡ false × q.first ≡ id × count + 1 ≡ specs.sync.zero };
+    sync::up(&mut q, &mut count);
+    prove! { q.selected ≡ id × q.granted ≡ true × q.size ≡ 0 × count ≡ specs.sync.zero };
+    sync::up(&mut q, &mut count);
+    let late = sync::down(&mut q, &mut count);
+    prove! { late ≡ true × q.size ≡ 0 × count ≡ specs.sync.zero };
+}
+
+#[total]
+pub fn notification(id: u64, other: u64) {
+    let mut q = Pair { size: 0, first: 0, second: 0, caller: id, selected: other, granted: true };
+    sync::signal(&mut q);
+    prove! { q.size ≡ 0 × q.selected ≡ other × q.granted ≡ true };
+    let mut m = Ticket { held: true, q, notified: false };
+    sync::wait(&mut m);
+    prove! { m.held ≡ true × m.q.size ≡ 0 × m.notified ≡ true };
+}

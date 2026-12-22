@@ -1,0 +1,30 @@
+//! A leaf slot selected by any VA and its successor in the same table, if any.
+use crate::hal::walk::PhysMem;
+use crate::kernel::mm::walk;
+
+#[derive(Drop)]
+pub struct Pair {
+    pub va: u64,
+    pub first: u64,
+    pub second: u64,
+}
+
+impl PhysMem for Pair {
+    ghost words = { λ p. specs.walk.pair p.va p.first p.second };
+
+    #[total]
+    fn read_pte(&self, page: u64, index: u64) -> u64 {
+        let idx = walk::indices(self.va);
+        if page == 1 && index == idx.0 {
+            2049
+        } else if page == 2 && index == idx.1 {
+            3073
+        } else if page == 3 && index == idx.2 {
+            self.first
+        } else if page == 3 && index == idx.2 + 1 {
+            self.second
+        } else {
+            0
+        }
+    }
+}

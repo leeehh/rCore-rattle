@@ -1,0 +1,78 @@
+//! A two-slot adapter for the queue contracts. TCB identities include
+//! the process and thread generations, so zero is a valid identity.
+
+use crate::hal::sync::{Waiters, Monitor};
+use crate::kernel::sync;
+
+#[derive(Drop)]
+pub struct Pair {
+    pub size: u64,
+    pub first: u64,
+    pub second: u64,
+    pub caller: u64,
+    pub selected: u64,
+    pub granted: bool,
+    ghost small: { size ≤ 2 },
+}
+
+impl Waiters for Pair {
+    ghost size = { λ q. q.size };
+    ghost limit = { λ _. 2 };
+    ghost ids = { λ q i. cond (eqb i 0) q.first q.second };
+    ghost caller = { λ q. q.caller };
+    ghost selected = { λ q. q.selected };
+    ghost granted = { λ q. q.granted };
+
+    #[total]
+    fn len(&self) -> u64 { self.size }
+
+    #[total]
+    fn push(&mut self) {
+        if self.size == 0 {
+            self.first = self.caller;
+        } else {
+            self.second = self.caller;
+        }
+        self.size += 1;
+    }
+
+    #[total]
+    fn wake(&mut self, grant: bool) {
+        self.selected = self.first;
+        self.granted = grant;
+        self.first = self.second;
+        self.size -= 1;
+    }
+}
+
+/// One wait with a notification while the caller is asleep. AnTT
+/// accounts for other waiters before and after this one in the FIFO.
+#[derive(Drop)]
+pub struct Ticket {
+    pub held: bool,
+    pub q: Pair,
+    pub notified: bool,
+    ghost single: { q.size ≤ 1 },
+}
+
+impl Monitor for Ticket {
+    ghost held = { λ m. m.held };
+    ghost queued = { λ m. ltb 0 m.q.size };
+    ghost notified = { λ m. m.notified };
+
+    #[total]
+    fn release(&mut self) { self.held = false; }
+
+    #[total]
+    fn enroll(&mut self) { self.q.push(); }
+
+    #[total]
+    fn suspend(&mut self) {
+        let waiting = self.q.first;
+        sync::signal(&mut self.q);
+        self.notified = self.q.selected == waiting && !self.q.granted;
+    }
+
+    #[total]
+    fn reacquire(&mut self) { self.held = true; }
+}

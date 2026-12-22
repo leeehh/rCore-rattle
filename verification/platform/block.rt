@@ -1,0 +1,88 @@
+use crate::hal::block::{Request, Used};
+
+#[derive(Drop)]
+pub struct Command {
+    pub phase: u8,
+    pub token: u16,
+    pub status: bool,
+    pub writing: bool,
+    pub host: u8,
+    pub disk: u8,
+}
+
+impl Request for Command {
+    ghost sample = {
+        λ q. record {
+        phase = q.phase; token = q.token; status = q.status;
+        writing = q.writing; host = q.host; disk = q.disk;
+        }
+    };
+
+    #[total]
+    fn synchronous(&mut self) -> bool {
+        self.phase = 5;
+        if self.status {
+            if self.writing { self.disk = self.host; }
+            else { self.host = self.disk; }
+        }
+        self.status
+    }
+
+    #[total]
+    fn submit(&mut self) -> u16 {
+        self.phase = 1;
+        self.token
+    }
+
+    #[total]
+    fn block_on(&mut self, token: u16) {
+        self.phase = 2;
+    }
+
+    #[total]
+    fn unlock(&mut self) {
+        self.phase = 3;
+    }
+
+    #[total]
+    fn switch(&mut self) {
+        self.phase = 4;
+        if self.status {
+            if self.writing { self.disk = self.host; }
+            else { self.host = self.disk; }
+        }
+    }
+
+    #[total]
+    fn successful(&self) -> bool {
+        self.status
+    }
+}
+
+#[derive(Drop)]
+pub struct Entry {
+    pub available: bool,
+    pub head: u16,
+    pub notifying: bool,
+    pub last: u16,
+}
+
+impl Used for Entry {
+    ghost available = { λ q. q.available };
+    ghost head = { λ q. q.head };
+    ghost notifying = { λ q. q.notifying };
+    ghost signalled = { λ q. q.last };
+
+    #[total]
+    fn pop(&mut self) -> (bool, u16) {
+        self.notifying = self.available;
+        self.available = false;
+        (self.notifying, self.head)
+    }
+
+    #[total]
+    fn signal(&mut self, token: u16) {
+        self.last = token;
+        self.notifying = false;
+    }
+}

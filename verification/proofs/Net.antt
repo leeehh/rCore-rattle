@@ -1,0 +1,69 @@
+from Rattle.rcore.specs.Net use Key, Found, Mail, FIFO, fresh, append, remove,
+    Boxes, update, Valid, Step, reset, poll, deliver, read, Run, here, next, cut
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from native.Bool use eqb
+from std.Path use ◌≡◌
+from std.Bool use Bool, cond, true, false
+from std.Logic use ◌≢◌
+
+-- Repeated equal keys still select just one index. This applies to the
+-- listener table too, where duplicate port registrations are permitted.
+pub unique : {rows : ℕ → Key} {len : ℕ} {key : Key} {i j : ℕ} →
+    Found rows len key i → Found rows len key j → i ≡ j
+unique {i = i} {j = j} (a, b, before_i) (c, d, before_j) =
+    grind (before_i j, before_j i)
+
+pub non_target : (s : Boxes) (len i : ℕ) (key : Key) → Found (λ j. (s j).key) len key i →
+    (other : ℕ) → (s other).key ≢ key → (m : Mail) → update s i m other ≡ s other
+non_target s len i key (_, present, _) other different m = grind
+
+pub empty : (dst : ℕ → Key) (key : Key) → FIFO dst (fresh key)
+empty dst key = (grind, λ i inside. grind, λ i inside. grind, λ i inside. grind)
+
+pub enqueued : {dst : ℕ → Key} {m : Mail} → FIFO dst m →
+    (packet : ℕ) (after : ℕ → ℕ) → m.key ≡ dst packet →
+    after m.size ≡ packet → ((j : ℕ) → j < m.size → after j ≡ m.pending j) →
+    FIFO dst (append m packet after)
+enqueued (balance, matched, old, tail) packet after hit last kept =
+    (grind, λ i inside. grind (matched i), λ i inside. grind (old i),
+     λ j inside. grind (tail j, kept j))
+
+pub dequeued : {dst : ℕ → Key} {m : Mail} → FIFO dst m →
+    (packet : ℕ) (after : ℕ → ℕ) → 0 < m.size → packet ≡ m.pending 0 →
+    ((j : ℕ) → j < m.size - 1 → after j ≡ m.pending (j + 1)) →
+    FIFO dst (remove m packet after)
+dequeued (balance, matched, old, tail) packet after present front kept =
+    (grind, matched, λ i inside. grind (old i, tail 0),
+     λ j inside. grind (tail (j + 1), kept j))
+
+pub choose : {dst : ℕ → Key} (b : Bool) (s t : Mail) → FIFO dst s → FIFO dst t → FIFO dst (cond b s t)
+choose true s t x y = x
+choose false s t x y = y
+
+pub step : {dst : ℕ → Key} {s t : Boxes} → Valid dst s → Step dst s t → Valid dst t
+step {dst} valid (reset s i key) j =
+    choose {dst = dst} (eqb j i) (fresh key) (s j) (empty dst key) (valid j)
+step valid (poll s) j = valid j
+step {dst} valid (deliver s len i packet after (_, hit, _) socket last kept) j =
+    choose {dst = dst} (eqb j i) (append (s i) packet after) (s j)
+        (enqueued {dst = dst} {m = s i} (valid i) packet after hit last kept) (valid j)
+step {dst} valid (read s i packet after positive front kept) j =
+    choose {dst = dst} (eqb j i) (remove (s i) packet after) (s j)
+        (dequeued {dst = dst} {m = s i} (valid i) packet after positive front kept) (valid j)
+
+pub invariant : {dst : ℕ → Key} {s t : Boxes} → Valid dst s → Run dst s t → Valid dst t
+invariant ok (here _) = ok
+invariant ok (next event rest) = invariant (step ok event) rest
+
+-- Every observed dequeue is from this incarnation's matching endpoint
+-- and is the next arrival in order. No claim of eventual packet arrival.
+pub received : {dst : ℕ → Key} {s t : Boxes} → Valid dst s → Run dst s t →
+    (i n : ℕ) → n < (t i).reads →
+    ((t i).popped n ≡ (t i).delivered n) × (dst ((t i).popped n) ≡ (t i).key)
+received ok path i n inside =
+    let f = invariant ok path i in grind (f.0, f.1 n, f.2 n)
+
+-- Arbitrary scatter boundaries implement a single prefix truncation.
+pub join : (len offset a b : ℕ) →
+    cut len (cut len offset a) b ≡ cut len offset (a + b)
+join len offset a b = grind

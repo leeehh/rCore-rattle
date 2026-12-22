@@ -1,0 +1,57 @@
+//! Composition checks for the same slot publication, walk and revocation
+//! used by the concrete Sv39 page tables.
+use crate::kernel::gpu;
+use crate::kernel::mm::{pte, walk};
+use crate::platform::gpu::Gpu;
+use crate::platform::walk::Pair;
+
+#[total]
+pub fn map_read_revoke(page: u64, offset: u64, neighbor: u64)
+    requires { page < 2 ^ 44 × offset < 4096 }
+{
+    let mut tree = Pair { va: 0, first: 0, second: neighbor };
+    let root = pte::root(pte::token(1));
+    let slot = walk::slot(&tree, root, offset);
+    prove! { slot ≡ (true, 3, 0) };
+    let ok = pte::publish(&mut tree.first, page, 22);
+    prove! { ok ≡ true × tree.first % 1024 ≡ 23 };
+    let hit = walk::translate_va(&tree, root, offset);
+    prove! { hit ≡ (true, page * 4096 + offset) };
+    let conflict = pte::publish(&mut tree.first, 0, 2);
+    let leaf = walk::lookup(&tree, root, offset);
+    let flags = pte::flags(leaf.1);
+    let ppn = pte::ppn(leaf.1);
+    prove! { conflict ≡ false × leaf.0 ≡ true × flags ≡ 23 × ppn ≡ page };
+    let removed = pte::revoke(&mut tree.first);
+    let empty = walk::lookup(&tree, root, offset);
+    let other = walk::lookup(&tree, root, 4096 + offset);
+    prove! { removed ≡ true × empty ≡ (true, 0) × other ≡ (true, neighbor) };
+}
+
+#[total]
+pub fn missing_links(first: u64, second: u64) {
+    let tree = Pair { va: 0, first, second };
+    let top = walk::lookup(&tree, 1, 0x40000000);
+    let middle = walk::lookup(&tree, 1, 0x200000);
+    prove! { top ≡ (false, 0) × middle ≡ (false, 0) };
+}
+
+// For any framebuffer byte, apply the Linear page offset to its VPN.
+// Given a fresh slot in a resident tree, the installed PTE maps the byte
+// back to the device allocation with V, U, R and W, without X.
+#[total]
+pub fn framebuffer_byte(base: u64, len: u64, byte: u64)
+    requires range { specs.gpu.Valid base len × byte < len }
+{
+    let mut card = Gpu { base, len, mapped: false, start: 0, end: 0, delta: 0, flags: 0, dirty: true };
+    let user = gpu::framebuffer(&mut card);
+    let va = user + byte;
+    prove! { card.start ≤ va × va < card.end };
+    let page = va / 4096 + card.delta;
+    let mut tree = Pair { va, first: 0, second: 0 };
+    let ok = pte::publish(&mut tree.first, page, card.flags);
+    let leaf = walk::lookup(&tree, 1, va);
+    let flags = pte::flags(leaf.1);
+    let hit = walk::translate_va(&tree, 1, va);
+    prove! { ok ≡ true × flags ≡ 23 × hit ≡ (true, base + byte) };
+}

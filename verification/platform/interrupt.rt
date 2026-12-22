@@ -1,0 +1,71 @@
+use crate::hal::interrupt::{Controller, Setup};
+
+#[derive(Drop)]
+pub struct Plic {
+    pub pending: u32,
+    pub state: u8,
+    pub handled: u8,
+    pub completed: u32,
+}
+
+impl Controller for Plic {
+    ghost stage = { λ p. p.state };
+    ghost source = { λ p. p.pending };
+    ghost device = { λ p. p.handled };
+    ghost ack = { λ p. p.completed };
+
+    #[total]
+    fn claim(&mut self) -> u32 {
+        self.state = 1;
+        self.pending
+    }
+    #[total]
+    fn dispatch(&mut self, target: u8) {
+        self.handled = target;
+        self.state = 2;
+    }
+    #[total]
+    fn complete(&mut self, id: u32) {
+        self.completed = id;
+        self.state = 3;
+    }
+}
+
+
+#[derive(Drop)]
+pub struct Config {
+    pub s: u32,
+    pub m: u32,
+    pub seie: bool,
+    pub mouse: bool,
+    pub keys: bool,
+    pub disk: bool,
+    pub uart: bool,
+}
+
+impl Setup for Config {
+    ghost ready = { λ p. eqb p.s 0 && eqb p.m 1 };
+    ghost external = { λ p. p.seie };
+    ghost active = { λ p i. cond (eqb i 5) p.mouse (cond (eqb i 6) p.keys (cond (eqb i 8) p.disk (cond (eqb i 10) p.uart false))) };
+
+    #[total]
+    fn thresholds(&mut self, supervisor: u32, machine: u32) {
+        self.s = supervisor;
+        self.m = machine;
+        self.seie = false;
+    }
+
+    #[total]
+    fn arm(&mut self, id: u32, priority: u32) {
+        let enabled = priority > self.s;
+        if id == 5 { self.mouse = enabled; }
+        if id == 6 { self.keys = enabled; }
+        if id == 8 { self.disk = enabled; }
+        if id == 10 { self.uart = enabled; }
+    }
+
+    #[total]
+    fn unmask(&mut self) {
+        self.seie = true;
+    }
+}

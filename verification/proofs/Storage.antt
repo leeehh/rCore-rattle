@@ -1,0 +1,85 @@
+from Rattle.rcore.specs.Storage use
+    Slot, Legal, rank, leaf, physical, Allocation, Valid, Set, bind, drop, Change,
+    claim, free, Changes, step, done, Clear, stop, unlink,
+    Byte, Coherent, logical, Maintain, keep, fill, flush, evict, Maintenance, end, more
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌+◌
+from std.Bool use true, false
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌≢◌
+
+-- The unique inverse of the storage enumeration. Even at an indirect
+-- boundary a data access resolves to the last rank of that prefix.
+pub unique_slot : (s t : Slot) → Legal s → Legal t → rank s ≡ rank t → s ≡ t
+unique_slot s t ls lt same = grind
+
+pub resolves : (i d : ℕ) (s : Slot) → i < d → d ≤ 16540 →
+    Legal s → rank s + 1 ≡ physical (i + 1) →
+    (s ≡ leaf i) × (rank s < physical d)
+resolves i d s before size valid position =
+    (unique_slot s (leaf i) valid grind grind, grind)
+
+-- C6.1: a single bitmap assignment and a pointer update are one
+-- publication step. The claim is fresh even relative to other files.
+pub preserve : {limit : ℕ} {s t : Allocation} →
+    Valid limit s → Change limit s t → Valid limit t
+preserve valid (claim s f r p bits empty rank_ok inside first avail set) i k q mapped =
+    grind (valid i k q, set q)
+preserve valid (free s f r p bits old inside used set) i k q mapped =
+    grind (valid f r p old, valid i k q, set q)
+
+pub invariant : {limit : ℕ} {s t : Allocation} →
+    Valid limit s → Changes limit s t → Valid limit t
+invariant valid (done _) = valid
+invariant valid (step one path) = invariant (preserve valid one) path
+
+-- C6.2: no two inodes or even two ranks of the same inode can name
+-- the same data or index sector, and every referenced bit is in use.
+pub unique_block : {limit : ℕ} {s t : Allocation} →
+    Valid limit s → Changes limit s t → (f g r k p : ℕ) →
+    t.map f r ≡ p + 1 → t.map g k ≡ p + 1 →
+    (f ≡ g) × (r ≡ k) × (p < limit) × (t.occupied p ≡ true)
+unique_block valid path f g r k p a b =
+    let ok = invariant valid path in grind (ok f r p a, ok g k p b)
+
+pub clearing : {limit f a b : ℕ} {s t : Allocation} →
+    Clear limit f s a b t → Changes limit s t
+clearing (stop s _) = done s
+clearing {f = f} (unlink s i last p bits lt old inside used set rest) =
+    step (free s f i p bits old inside used set) (clearing rest)
+
+pub outside : {limit f a b : ℕ} {s t : Allocation} →
+    Clear limit f s a b t → (g i : ℕ) → (g ≡ f → a ≤ i → i < b → ⊥) →
+    t.map g i ≡ s.map g i
+outside (stop _ _) g i out = refl
+outside (unlink s r last p bits lt old inside used set rest) g i out =
+    grind (outside rest g i grind)
+
+pub stays_free : {limit f a b : ℕ} {s t : Allocation} →
+    Clear limit f s a b t → (q : ℕ) → s.occupied q ≡ false → t.occupied q ≡ false
+stays_free (stop _ _) q vacant = vacant
+stays_free (unlink s r last p bits lt old inside used set rest) q vacant =
+    stays_free rest q (grind (set q))
+
+pub released : {limit f a b : ℕ} {s t : Allocation} →
+    Clear limit f s a b t → (i q : ℕ) → a ≤ i → i < b → s.map f i ≡ q + 1 →
+    t.map f i ≡ 0 × t.occupied q ≡ false
+released (stop _ _) i q lo hi old = grind
+released {f = f} (unlink s r last p bits lt old inside used set rest) i q lo hi before =
+    grind (outside rest f r grind, stays_free rest p, set p, released rest i q)
+
+pub coherent_step : {s t : Byte} → Coherent s → Maintain s t →
+    Coherent t × logical t ≡ logical s
+coherent_step ok (keep s) = (ok, refl)
+coherent_step ok (fill s absent) = grind
+coherent_step ok (flush s present) = grind
+coherent_step ok (evict s clean) = grind
+
+-- Any sequence of cache fills, writebacks, and clean evictions preserves
+-- the logical bytes. No persisted-disk claim until the actual writeback.
+pub coherent : {s t : Byte} → Coherent s → Maintenance s t →
+    Coherent t × logical t ≡ logical s
+coherent ok (end _) = (ok, refl)
+coherent ok (more one path) =
+    let (valid, same) = coherent_step ok one in
+    let (final, eq) = coherent valid path in
+    (final, grind)

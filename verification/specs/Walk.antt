@@ -1,0 +1,41 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
+
+-- Sv39, 4 KiB leaf pages. Intermediate PTEs are kernel-installed links.
+abbrev pub Words : Type 0
+Words = ℕ → ℕ → ℕ
+
+abbrev pub canonical : ℕ → Bool
+canonical va = ltb va (2 ^ 38) || leb 0xffffffc000000000 va
+
+abbrev pub ppn : ℕ → ℕ
+ppn pte = (pte / 1024) % (2 ^ 44)
+
+abbrev pub slot : Words → ℕ → ℕ → Bool × ℕ × ℕ
+slot words root va =
+    let a = words root ((va / (2 ^ 30)) % 512)
+    in let b = words (ppn a) ((va / (2 ^ 21)) % 512)
+    in cond (eqb (a % 2) 1 && eqb (b % 2) 1)
+            (true, ppn b, (va / 4096) % 512) (false, 0, 0)
+
+abbrev pub lookup : Words → ℕ → ℕ → Bool × ℕ
+lookup words root va =
+    let s = slot words root va
+    in cond s.0 (true, words s.1 s.2) (false, 0)
+
+-- Raw table inspection. Success means that both links exist.
+abbrev pub translate : Words → ℕ → ℕ → Bool × ℕ
+translate words root va =
+    let leaf = lookup words root va
+    in cond leaf.0 (true, ppn leaf.1 * 4096 + va % 4096) (false, 0)
+
+-- A sparse two-leaf instance for executable composition checks. The shared
+-- algorithms are quantified over arbitrary Words, not limited to this tree.
+abbrev pub pair : ℕ → ℕ → ℕ → Words
+pair va first second page index =
+    let leaf = (va / 4096) % 512
+    in cond (eqb page 1 && eqb index ((va / (2 ^ 30)) % 512)) 2049
+      (cond (eqb page 2 && eqb index ((va / (2 ^ 21)) % 512)) 3073
+      (cond (eqb page 3 && eqb index leaf) first
+      (cond (eqb page 3 && eqb index (leaf + 1)) second 0)))

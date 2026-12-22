@@ -1,0 +1,17 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌≤◌, ◌<◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
+from native.Bool use eqb, ltb
+
+abbrev pub index : ℕ → ℕ → ℕ
+index head i = (head + i) % 32
+
+abbrev pub at : (ℕ → ℕ) → ℕ → ℕ → ℕ
+at cells head i = cells (index head i)
+
+-- 0 = complete (including EOF), 1 = wait, 2 = move one byte.
+abbrev pub choice : Bool → ℕ → Bool → ℕ → ℕ
+choice writing used alive left =
+    cond writing (cond (eqb used 32) 1 (cond (eqb left 0) 0 2))
+    (cond (eqb used 0) (cond alive 1 0) (cond (eqb left 0) 0 2))

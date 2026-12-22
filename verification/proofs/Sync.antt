@@ -1,0 +1,115 @@
+from Rattle.rcore.specs.Sync use Sem, semaphore, Balanced,
+    SemStep, deny, take, sleep, offer, deliver, SemSteps, stop, step
+from Rattle.rcore.specs.Sync use
+    Queue, Distinct, Missing, Pushed, Popped,
+    Lock, initial, Exclusive, Valid, transfer,
+    LockStep, acquire, retry, park, unlock, hand, LockSteps, idle, more
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from std.Bool use true, false
+from std.Logic use ◌≢◌
+
+-- The same queue boundaries apply to all three synchronization objects.
+pub append : {q r : Queue} {x : ℕ} →
+    Distinct q → Missing q x → Pushed q r x → Distinct r
+append unique missing (size, last, keep) i j a b same =
+    grind (unique i j, missing i, missing j, keep i, keep j)
+
+pub pop : {q r : Queue} {x : ℕ} →
+    Distinct q → Popped q r x → Distinct r × Missing r x
+pop unique (size, head, keep) =
+    (λ i j a b same. grind (unique (i + 1) (j + 1), keep i, keep j),
+     λ i inside same. grind (unique (i + 1) 0, keep i))
+
+pub start : Valid initial
+start = (λ i j a b same. grind, λ i j a b. grind, grind, λ i own. grind)
+
+-- A credited waiter holds the lock even while it is still on the ready
+-- queue. No third party can take it between the release and resumption.
+pub handoff : {s : Lock} {q : Queue} {x y : ℕ} →
+    Valid s → s.owns x ≡ true → Popped s.waiters q y →
+    let t = transfer s q x y in
+    Valid t × (t.held ≡ true) × (t.owns y ≡ true) × (t.owns x ≡ false) × Missing q y
+handoff {s} {q} {x} {y} (distinct, unique, clear, owners) owner wake =
+    let (order, absent) = pop {q = s.waiters} {r = q} {x = y} distinct wake in
+    let different : x ≢ y = grind ((owners x owner).1 0, wake.0, wake.1) in
+    ((order, λ i j a b. grind (unique i x, unique j x), grind,
+        λ i has. (grind, λ k inside same. grind (unique i x, absent k))),
+     grind, grind, grind, absent)
+
+pub preserve : {s t : Lock} → Valid s → LockStep s t → Valid t
+preserve (distinct, unique, clear, owners) (acquire s x blocking free) =
+    (distinct, λ i j a b. grind (owners i, owners j), grind,
+     λ i own. (grind, λ k inside same. grind))
+preserve valid (retry s busy) = valid
+preserve (distinct, unique, clear, owners) (park s q x held out missing pushed) =
+    (append {q = s.waiters} {r = q} {x = x} distinct missing pushed, unique, grind,
+     λ i has. (grind, λ k inside same.
+       grind ((owners i has).1 k, pushed.0, pushed.1, pushed.2 k)))
+preserve (distinct, unique, clear, owners) (unlock s x owner free) =
+    (distinct, λ i j a b. grind (unique i x), grind, λ i a. grind (unique i x))
+preserve valid (hand s q x y owner wake) =
+    (handoff {s = s} {q = q} {x = x} {y = y} valid owner wake).0
+
+pub invariant : {s t : Lock} → Valid s → LockSteps s t → Valid t
+invariant valid (idle _) = valid
+invariant valid (more single rest) = invariant (preserve valid single) rest
+
+pub exclusive : {s : Lock} → LockSteps initial s → Exclusive s
+exclusive trace = (invariant start trace).1
+
+pub accounting : {s t : Sem} → Balanced s → SemStep s t → Balanced t
+accounting ready (deny _) = ready
+accounting (unique, waiting, free) (take s available) = (unique, grind, grind)
+accounting (unique, waiting, free) (sleep s q x positive deficit absent pushed) =
+    (append {q = s.waiters} {r = q} {x = x} unique absent pushed, grind (pushed.0), grind)
+accounting (unique, waiting, free) (offer s positive) = (unique, grind, grind)
+accounting (unique, waiting, free) (deliver s q x deficit popped) =
+    ((pop {q = s.waiters} {r = q} {x = x} unique popped).0, grind (popped.0), grind)
+
+pub balance : {s t : Sem} → Balanced s → SemSteps s t → Balanced t
+balance valid (stop _) = valid
+balance valid (step single rest) = balance (accounting valid single) rest
+
+pub semaphore_invariant : (n : ℕ) {s : Sem} → SemSteps (semaphore n) s →
+    Balanced s × (0 < s.waiters.size → s.free ≡ 0)
+semaphore_invariant n trace =
+    let result = balance (λ i j a b same. grind, grind, grind) trace in
+    (result, grind (result.1, result.2))
+
+-- Interleavings of a condition wait while x has not yet been signalled.
+-- Further arrivals may be interspersed with any number of signals to
+-- earlier waiters. Only those signals count towards n.
+pub data Waiting (x : ℕ) : Queue → ℕ → Queue → Type 0 where
+  here : (q : Queue) → Waiting x q 0 q
+  later : {q r t : Queue} {n : ℕ} → (y : ℕ) → Missing q y → Pushed q r y →
+    Waiting x r n t → Waiting x q n t
+  other : {q r t : Queue} {n : ℕ} → (y : ℕ) → Popped q r y → y ≢ x →
+    Waiting x r n t → Waiting x q (n + 1) t
+
+pub ordered : {x n : ℕ} {q t : Queue} → Distinct q → Waiting x q n t → Distinct t
+ordered unique (here _) = unique
+ordered {q = q} unique (later {r = r} y absent pushed rest) =
+    ordered (append {q = q} {r = r} {x = y} unique absent pushed) rest
+ordered {q = q} unique (other {r = r} y popped different rest) =
+    ordered (pop {q = q} {r = r} {x = y} unique popped).0 rest
+
+pub position : {x n : ℕ} {q t : Queue} → (i : ℕ) → i < q.size → q.ids i ≡ x →
+    Waiting x q n t → n ≤ i × i - n < t.size × t.ids (i - n) ≡ x
+position i inside entry (here _) = grind
+position i inside entry (later y fresh (size, last, keep) rest) =
+    position i grind (grind (keep i)) rest
+position i inside entry (other y (size, first, keep) different rest) =
+    let moved = position (i - 1) grind (grind (keep (i - 1))) rest in
+    grind (moved.0, moved.1, moved.2)
+
+-- Exactly as many preceding notifications as there were older waiters.
+-- Once x has received the next notification it is absent until re-enrolled.
+pub notify : {x y n : ℕ} {q r t u : Queue} →
+    Distinct q → Missing q x → Pushed q r x → Waiting x r n t → Popped t u y → n ≡ q.size →
+    y ≡ x × Missing u x
+notify {x} {y} {n} {q} {r} {t} {u} unique missing enrolled path signalled turn =
+    let at = position q.size (grind (enrolled.0)) enrolled.1 path in
+    let stable = ordered (append {q = q} {r = r} {x = x} unique missing enrolled) path in
+    let absent = (pop {q = t} {r = u} {x = y} stable signalled).1 in
+    (grind (at.2, signalled.1), λ i bound same. grind (absent i, at.2, signalled.1))

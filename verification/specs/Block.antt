@@ -1,0 +1,163 @@
+from std.Logic use ◌⊎◌
+from native.Bool use eqb, leb, ltb
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌%◌, ◌/◌, ◌*◌
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌
+
+-- Observe one command and an arbitrary byte of its 512-byte sector.
+-- phase 0 holds the device guard, 1 has submitted under that guard,
+-- 2 has registered and blocked, 3 released the guard, 4 resumed.
+-- 5 denotes completion of a synchronous command.
+pub record Sample : Type 0 where
+  pub phase : ℕ
+  pub token : ℕ
+  pub status : Bool
+  pub writing : Bool
+  pub host : ℕ
+  pub disk : ℕ
+
+abbrev pub phase : Sample → ℕ → Sample
+phase s n = record s { phase = n; }
+
+abbrev pub finish : Sample → ℕ → Sample
+finish s n = record s {
+    phase = n;
+    disk = cond (s.status && s.writing) s.host s.disk;
+    host = cond s.status (cond s.writing s.host s.disk) s.host;
+}
+
+-- S11. An id is a fresh *incarnation* of a command, strictly positive.
+-- The descriptor head is a reusable index in {0, 3, 6, 9, 12}. A stack response
+-- and a 512-byte payload stay pinned for the command, not for the token.
+-- The owner denotes a TCB incarnation. Queue events may be interleaved
+-- for arbitrary other requests. Delivery is an atomic pop + signal since
+-- the device guard is held throughout that pair of operations.
+pub record Queue : Type 0 where
+  pub ticket : ℕ → ℕ
+  pub stage : ℕ → ℕ
+  pub token : ℕ → ℕ
+  pub owner : ℕ → ℕ
+  pub base : ℕ → ℕ
+  pub response : ℕ → ℕ
+  pub done : ℕ → Bool
+  pub switched : ℕ → Bool
+  pub notifications : ℕ → ℕ
+
+abbrev pub empty : Queue
+empty = record {
+    ticket = λ _. 0; stage = λ _. 0; token = λ _. 0;
+    owner = λ _. 0; base = λ _. 0; response = λ _. 0;
+    done = λ _. false; switched = λ _. false; notifications = λ _. 0;
+}
+
+abbrev pub replace : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+replace f i x j = cond (eqb i j) x (f j)
+
+abbrev pub mark : (ℕ → Bool) → ℕ → ℕ → Bool
+mark f i j = cond (eqb i j) true (f j)
+
+-- Stages 1..3 follow the Request contract. 4 records a signalled
+-- waiter whose guard is gone. 5 records the final response read.
+abbrev pub Posted : Queue → ℕ → Type 0
+Posted q i = (0 < q.stage i) × (q.stage i ≤ 3)
+
+abbrev pub Pinned : Queue → ℕ → Type 0
+Pinned q i = (0 < q.stage i) × (q.stage i ≤ 4)
+
+abbrev pub advance : Queue → ℕ → ℕ → Queue
+advance q i n = record q { stage = replace q.stage i n; }
+
+abbrev pub submit : Queue → ℕ → ℕ → ℕ → ℕ → ℕ → Queue
+submit q i k task addr status = record (advance q i 1) {
+    ticket = replace q.ticket k i; token = replace q.token i k;
+    owner = replace q.owner i task; base = replace q.base i addr;
+    response = replace q.response i status;
+}
+
+abbrev pub complete : Queue → ℕ → Queue
+complete q i = record q { done = mark q.done i; }
+
+abbrev pub switch : Queue → ℕ → Queue
+switch q i = record q { switched = mark q.switched i; }
+
+abbrev pub notify : Queue → ℕ → Queue
+notify q k =
+    let i = q.ticket k in
+    record (advance q i 4) {
+        ticket = replace q.ticket k 0;
+        notifications = replace q.notifications i (q.notifications i + 1);
+    }
+
+abbrev pub Head : ℕ → Type 0
+Head k = (k < 15) × (k % 3 ≡ 0)
+
+abbrev pub Invariant : Queue → Type 0
+Invariant q =
+    ((i : ℕ) → Posted q i → 0 < i × Head (q.token i) × q.ticket (q.token i) ≡ i)
+    × ((k : ℕ) → 0 < q.ticket k → Posted q (q.ticket k) × q.token (q.ticket k) ≡ k)
+    × ((i : ℕ) → q.stage i ≤ 5
+        × (q.stage i ≡ 0 → q.done i ≡ false)
+        × (q.stage i ≤ 3 → q.notifications i ≡ 0)
+        × (4 ≤ q.stage i → q.notifications i ≡ 1 × q.done i ≡ true)
+        × (q.stage i ≤ 2 → q.switched i ≡ false)
+        × (q.stage i ≡ 5 → q.switched i ≡ true))
+
+-- Source-level borrows and physical address translation must supply fresh
+-- DMA spans throughout each operation. This condition is checked on new
+-- submissions only. Recurrences of a token may overlap older receipts.
+abbrev pub Apart : ℕ → ℕ → ℕ → ℕ → Type 0
+Apart a b c d =
+    ((a + 512 ≤ c) ⊎ (c + 512 ≤ a))
+    × ((d < a) ⊎ (a + 512 ≤ d))
+    × ((b < c) ⊎ (c + 512 ≤ b))
+    × (b ≡ d → ⊥)
+
+abbrev pub Available : Queue → ℕ → ℕ → ℕ → Type 0
+Available q task addr status = (j : ℕ) → Pinned q j →
+    (task ≡ q.owner j → ⊥) × Apart addr status (q.base j) (q.response j)
+
+abbrev pub Exclusive : Queue → Type 0
+Exclusive q = (i j : ℕ) → Pinned q i → Pinned q j → (i ≡ j → ⊥) →
+    (q.owner i ≡ q.owner j → ⊥) × Apart (q.base i) (q.response i) (q.base j) (q.response j)
+
+pub data Step : Queue → Queue → Type 0 where
+  post : (q : Queue) (i k task addr status : ℕ) →
+    0 < i → q.stage i ≡ 0 → Head k → q.ticket k ≡ 0 → Available q task addr status →
+    Step q (submit q i k task addr status)
+  device : (q : Queue) (i : ℕ) → Posted q i → q.done i ≡ false →
+    Step q (complete q i)
+  register : (q : Queue) (i : ℕ) → q.stage i ≡ 1 → Step q (advance q i 2)
+  unlock : (q : Queue) (i : ℕ) → q.stage i ≡ 2 → Step q (advance q i 3)
+  schedule : (q : Queue) (i : ℕ) → 3 ≤ q.stage i → q.stage i ≤ 4 → q.switched i ≡ false →
+    Step q (switch q i)
+  interrupt : (q : Queue) (k : ℕ) → 0 < q.ticket k → q.stage (q.ticket k) ≡ 3 →
+    q.done (q.ticket k) ≡ true → Step q (notify q k)
+  resume : (q : Queue) (i : ℕ) → q.stage i ≡ 4 → q.switched i ≡ true →
+    Step q (advance q i 5)
+
+pub data Run : Queue → Queue → Type 0 where
+  stop : (q : Queue) → Run q q
+  next : {s t u : Queue} → Step s t → Run t u → Run s u
+
+-- One controller owns two contiguous pages. The five request headers
+-- start at offset 512 of the first page. No descriptor returns these
+-- headers as device-writable memory.
+abbrev pub header : ℕ → ℕ → ℕ
+header base k = base + 512 + (k / 3) * 16
+
+abbrev pub span : ℕ → ℕ → ℕ → Bool
+span first size addr = leb first addr && ltb addr (first + size)
+
+abbrev pub writable : ℕ → ℕ → ℕ → ℕ → Bool → ℕ → Bool
+writable base cursor buf response writing addr =
+    span (base + 4098) 2 addr
+    || span (base + 4100 + 8 * (cursor % 16)) 8 addr
+    || eqb addr response
+    || cond writing false (span buf 512 addr)
+
+-- The allocator and caller reserve disjoint queue, data and status areas.
+abbrev pub Separated : ℕ → ℕ → ℕ → Type 0
+Separated base buf response =
+    (buf + 512 ≤ base ⊎ base + 8192 ≤ buf)
+    × (response < base ⊎ base + 8192 ≤ response)
+    × (response < buf ⊎ buf + 512 ≤ response)

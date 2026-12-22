@@ -1,0 +1,11 @@
+from Rattle.rcore.specs.Gpu use Mapping
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+
+-- Two processes using the same device share every byte, irrespective of
+-- their private roots. Its physical target lies in RAM, outside UART MMIO.
+pub shared : {base length p q : ℕ} → Mapping base length p → Mapping base length q →
+    (a : ℕ) → 0x10000000 ≤ a → a < 0x10000000 + length →
+    (a + 4096 * p ≡ a + 4096 * q) × (base ≤ a + 4096 * p) ×
+    (a + 4096 * p < base + length) × (0x80200000 ≤ a + 4096 * p)
+shared ((lo, _, _, _, _), left) (_, right) a begin limit = grind

@@ -1,0 +1,80 @@
+from native.Bits use bit_and-two-pow, bit_and-bit_or_distrib_right, bit_and_assoc, bit_and-zero, zero-bit_or
+from native.Bool use eqb
+from Rattle.rcore.specs.Trap use
+    Kernel, Ambient, Well, Same, Run, Step, stop, more, enter, leave, irq,
+    mask, unmask, push, pop, service, effect, action, csr_entry, csr_return
+from Prim.Native.Nat use ℕ, bit_and, ◌≤◌, ◌<◌, ◌+◌
+from std.Bool use Bool, true, false, cond
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌≢◌, ◌⊎◌
+
+pub no_preemption : (cause : ℕ) → effect cause true ≢ 3
+no_preemption cause = grind
+
+pub restored : (s : Kernel) → Well s → 272 ≤ s.sp → Same s (pop s (push s))
+restored s valid room = (refl, refl, refl, omega, λ i bound. grind)
+
+pub preserved : {s t : Kernel} {b : Bool} →
+    Well s → Ambient b s → Step s t → Well t × Ambient b t × Same s t
+preserved ok gate (enter s room) =
+    (ok, (λ z. grind, λ pos. grind), (refl, refl, refl, refl, λ i bound. refl))
+preserved ok gate (leave s active) =
+    (ok, (λ z. grind, λ pos. grind), (refl, refl, refl, refl, λ i bound. refl))
+preserved ok gate (irq s other cause on space actual) =
+    let back : service s cause other ≡ pop s (push s) = grind (no_preemption cause) in
+    rw (back) ((grind, grind), gate, restored s ok space)
+
+-- Composition across arbitrary interleavings of internal trap returns with
+-- properly nested mask operations, between two scheduling points.
+pub uninterrupted : {s t : Kernel} {b : Bool} →
+    Well s → Ambient b s → Run s t → Ambient b t × Same s t
+uninterrupted ok gate (stop s) = (gate, (refl, refl, refl, refl, λ i bound. refl))
+uninterrupted ok gate (more step path) =
+    let (valid, next, first) = preserved ok gate step in
+    let (last, tail) = uninterrupted valid next path in
+    (last, (grind, grind, grind, grind, λ i bound. grind (tail.4 i bound, first.4 i bound)))
+
+pub balanced : {s t : Kernel} → Well s → s.depth ≡ 0 → Run s t → t.depth ≡ 0 →
+    Same s t × t.enabled ≡ s.enabled
+balanced {s} ok initial path closed =
+    let (gate, same) = uninterrupted {b = s.enabled} ok (λ _. refl, λ positive. grind) path in
+    (same, gate.0 closed)
+
+pub supported : (cause : ℕ) → 0 < action cause true →
+    (action cause true ≡ 4 × effect cause true ≡ 2)
+    ⊎ (action cause true ≡ 5 × effect cause true ≡ 4)
+supported cause routed = grind
+
+pub previous_enable : (s : ℕ) (supervisor : Bool) →
+    bit_and (csr_entry s supervisor) 32 ≡ cond (eqb (bit_and s 2) 0) 0 32
+previous_enable s supervisor =
+    simp (bit_and-bit_or_distrib_right, bit_and_assoc, bit_and-zero, zero-bit_or) grind_qf
+
+pub next_enable : (s : ℕ) →
+    bit_and (csr_return s) 2 ≡ cond (eqb (bit_and s 32) 0) 0 2
+next_enable s =
+    simp (bit_and-bit_or_distrib_right, bit_and_assoc, bit_and-zero, zero-bit_or) grind_qf
+
+pub interrupt_enable : (s : ℕ) (supervisor : Bool) →
+    bit_and (csr_return (csr_entry s supervisor)) 2 ≡ bit_and s 2
+interrupt_enable s supervisor =
+    grind (previous_enable s supervisor, next_enable (csr_entry s supervisor), bit_and-two-pow 1 s)
+
+-- Relate the abstract supervisor continuation to physical SIE before/after
+-- the trap, with any nested balanced critical sections around the event.
+pub resumed : {s t : Kernel} (status : ℕ) → Well s → s.depth ≡ 0 →
+    s.enabled ≡ eqb (bit_and status 2) 2 → Run s t → t.depth ≡ 0 →
+    Same s t × t.enabled ≡ eqb (bit_and (csr_return (csr_entry status true)) 2) 2
+resumed status ok initial matches path closed =
+    let (same, gate) = balanced ok initial path closed in
+    (same, grind (interrupt_enable status true))
+
+pub privilege : (s : ℕ) (supervisor : Bool) →
+    bit_and (csr_entry s supervisor) 0x102 ≡ cond supervisor 0x100 0
+privilege s supervisor =
+    simp (bit_and-bit_or_distrib_right, bit_and_assoc, bit_and-zero, zero-bit_or) grind_qf
+
+pub released : (s : ℕ) →
+    bit_and (csr_return s) 0x120 ≡ 0x20
+released s =
+    simp (bit_and-bit_or_distrib_right, bit_and_assoc, bit_and-zero, zero-bit_or) grind_qf

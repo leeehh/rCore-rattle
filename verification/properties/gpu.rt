@@ -1,0 +1,14 @@
+use crate::kernel::gpu;
+use crate::platform::gpu::Gpu;
+
+#[total]
+pub fn display(base: u64, len: u64)
+    requires valid { specs.gpu.Valid base len }
+{
+    let mut card = Gpu { base, len, mapped: false, start: 0, end: 0, delta: 0, flags: 0, dirty: true };
+    let va = gpu::framebuffer(&mut card);
+    prove! { va ≡ 0x10000000 × card.flags ≡ 22 × card.end ≡ va + len };
+    prove! { specs.gpu.Mapping base len card.delta };
+    let status = gpu::flush(&mut card);
+    prove! { card.mapped ≡ true × card.dirty ≡ false × status ≡ 0 };
+}

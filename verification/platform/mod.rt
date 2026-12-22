@@ -1,0 +1,139 @@
+pub mod walk;
+pub mod fifo;
+pub mod gpu;
+pub mod timer;
+pub mod trap;
+pub mod net;
+pub mod interrupt;
+pub mod block;
+pub mod fs;
+pub mod memory;
+pub mod sync;
+
+use crate::hal::Platform;
+use self::memory::Memory;
+
+#[derive(Drop)]
+pub struct Model {
+    pub memory: Memory,
+    pub stage: u8,
+}
+
+impl Model {
+    #[total]
+    pub fn at_boot() -> (Model, u64, u64)
+        ensures bounds { result.1 ≤ result.2 }
+        ensures region { result.0.memory.cursor ≡ result.1 × result.0.memory.end ≡ result.2 }
+        ensures initial { result.0.stage ≡ specs.cold }
+    {
+        (Model::new(0x80240000, 0x81240000, 0x80240400, 255), 0x80240000, 0x81240000)
+    }
+
+    #[total]
+    pub fn new(start: u64, end: u64, address: u64, value: u8) -> Model
+        ensures region { result.memory.cursor ≡ start × result.memory.end ≡ end }
+        ensures observer { result.memory.address ≡ address × result.memory.value ≡ value }
+        ensures initial { result.stage ≡ specs.cold }
+    {
+        Model { memory: Memory { cursor: start, end, address, value }, stage: 0 }
+    }
+}
+
+impl Platform for Model {
+    ghost phase = { λ p. p.stage };
+    ghost next = { λ p. p.memory.cursor };
+    ghost limit = { λ p. p.memory.end };
+    ghost watch = { λ p. p.memory.address };
+    ghost byte = { λ p. p.memory.value };
+
+    #[total]
+    fn write(&mut self, address: u64, value: u8) {
+        self.memory.write(address, value);
+    }
+
+    #[total]
+    fn read_dtb(&mut self) {
+        self.stage = 1;
+    }
+
+    #[total]
+    fn activate_memory(&mut self) {
+        self.stage = 2;
+    }
+
+    #[total]
+    fn init_uart(&mut self) {
+        self.stage = 3;
+    }
+
+    #[total]
+    fn init_log(&mut self) {
+        self.stage = 4;
+    }
+
+    #[total]
+    fn init_gpu(&mut self) {
+        self.stage = 5;
+    }
+
+    #[total]
+    fn init_keyboard(&mut self) {
+        self.stage = 6;
+    }
+
+    #[total]
+    fn init_mouse(&mut self) {
+        self.stage = 7;
+    }
+
+    #[total]
+    fn init_trap(&mut self) {
+        self.stage = 8;
+    }
+
+    #[total]
+    fn enable_timer(&mut self) {
+        self.stage = 9;
+    }
+
+    #[total]
+    fn arm_timer(&mut self) {
+        self.stage = 10;
+    }
+
+    #[total]
+    fn init_plic(&mut self) {
+        let mut cfg = interrupt::Config {
+            s: 0, m: 0, seie: false, mouse: false, keys: false, disk: false, uart: false,
+        };
+        crate::kernel::interrupt::configure(&mut cfg);
+        prove! { cfg.seie ≡ true × cfg.mouse ≡ true × cfg.keys ≡ true × cfg.disk ≡ true × cfg.uart ≡ true };
+        self.stage = 11;
+    }
+
+    #[total]
+    fn mount(&mut self) {
+        self.stage = 12;
+    }
+
+    #[total]
+    fn create_init(&mut self) {
+        self.stage = 13;
+    }
+
+    #[total]
+    fn enable_async(&mut self) {
+        self.stage = 14;
+    }
+}
+
+#[total]
+pub fn start(board: Model)
+    requires ready { board.stage ≡ specs.runnable }
+{
+    // initproc's main thread is the first runnable task.
+    let mut ready = fifo::Items { size: 0, first: 0, second: 0, value: 0 };
+    crate::kernel::fifo::enqueue(&mut ready);
+    let ran = crate::kernel::fifo::dequeue(&mut ready);
+    prove! { board.stage ≡ 14 × ran ≡ true × ready.value ≡ 0 × ready.size ≡ 0 };
+}

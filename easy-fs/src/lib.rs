@@ -7,6 +7,7 @@ mod block_cache;
 mod block_dev;
 mod efs;
 mod layout;
+pub mod verified;
 mod vfs;
 
 pub const BLOCK_SZ: usize = 512;

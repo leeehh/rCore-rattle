@@ -1,0 +1,25 @@
+use crate::kernel::interrupt;
+use crate::platform::interrupt::Plic;
+
+#[total]
+pub fn deliver(irq: u32) {
+    let mut p = Plic { pending: irq, state: 0, handled: 0, completed: 0 };
+    let r = interrupt::service(&mut p);
+    prove! { r.0 ≡ true → p.completed ≡ irq × p.state ≡ 3 };
+    prove! { irq ≡ 5 → p.handled ≡ 1 };
+    prove! { irq ≡ 6 → p.handled ≡ 2 };
+    prove! { irq ≡ 8 → p.handled ≡ 3 };
+    prove! { irq ≡ 10 → p.handled ≡ 4 };
+    prove! { irq ≡ 4 → r.0 ≡ false × p.completed ≡ 0 };
+}
+
+#[total]
+pub fn layout() {
+    let keyboard = interrupt::mmio(interrupt::KEYBOARD_IRQ);
+    let mouse = interrupt::mmio(interrupt::MOUSE_IRQ);
+    let disk = interrupt::mmio(interrupt::BLOCK_IRQ);
+    let display = interrupt::mmio(7);
+    let net = interrupt::mmio(4);
+    prove! { keyboard ≡ 0x10006000 × mouse ≡ 0x10005000 };
+    prove! { net ≡ 0x10004000 × display ≡ 0x10007000 × disk ≡ 0x10008000 };
+}

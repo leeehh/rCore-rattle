@@ -1,0 +1,9 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+
+abbrev pub Valid : ℕ → ℕ → Type 0
+Valid base len = 0x80200000 ≤ base × base + len ≤ 0x88000000 × base % 4096 ≡ 0
+    × 0 < len × len % 4096 ≡ 0
+
+abbrev pub Mapping : ℕ → ℕ → ℕ → Type 0
+Mapping base length delta = Valid base length × 0x10000000 + delta * 4096 ≡ base

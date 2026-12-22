@@ -1,0 +1,21 @@
+//! Concrete pair of network table rows.
+use crate::hal::net::Rows;
+
+#[derive(Drop)]
+pub struct Pair {
+    pub left: (u8, u32, u16, u16),
+    pub right: (u8, u32, u16, u16),
+}
+
+impl Rows for Pair {
+    ghost count = { λ _. 2 };
+    ghost cells = { λ t i. cond (eqb i 0) t.left t.right };
+
+    #[total]
+    fn length(&self) -> u64 { 2 }
+
+    #[total]
+    fn row(&self, index: u64) -> (u8, u32, u16, u16) {
+        if index == 0 { self.left } else { self.right }
+    }
+}

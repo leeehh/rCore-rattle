@@ -1,0 +1,21 @@
+use crate::kernel::syscall;
+
+#[total]
+pub fn chapter_abi() {
+    let udp = syscall::operation(29);
+    let old = syscall::operation(460);
+    let fork_thread = syscall::operation(1000);
+    let display = syscall::operation(2000);
+    let input = syscall::operation(3000);
+    prove! { udp ≡ 2 × old ≡ 0 × fork_thread ≡ 19 × display ≡ 31 × input ≡ 33 };
+}
+
+#[total]
+pub fn entry(f: &mut crate::platform::trap::Frame, watch: usize)
+    requires valid { f.old.sepc + 4 < 2 ^ 64 }
+    ensures advanced { f.new.sepc ≡ f.old.sepc + 4 × specs.trap.get_or f.new.words watch 0 ≡ specs.trap.get_or f.old.words watch 0 }
+{
+    let words = f.words;
+    let decoded = syscall::prepare(f);
+    prove! { decoded.0 ≡ specs.trap.get_or words 17 0 };
+}

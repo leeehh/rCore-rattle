@@ -1,0 +1,164 @@
+from Rattle.rcore.specs.Block use header, span, writable, Separated
+from std.Logic use ◌⊎◌
+from Rattle.rcore.specs.Block use
+    Queue, Available, Exclusive, Apart, Head, Invariant, Posted, Pinned, empty, advance, submit, complete, switch, notify,
+    Step, post, device, register, unlock, schedule, interrupt, resume, Run, stop, next
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌%◌, ◌/◌, ◌*◌
+from std.Bool use Bool, true, false
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌≢◌
+
+pub initial : Invariant empty
+initial = (λ i h. grind, λ k h. grind, λ i. grind)
+
+pub preservation : {s t : Queue} → Invariant s → Step s t → Invariant t
+preservation (owned, active, phases) (post q i k task addr status pos fresh inside free separate) =
+    (λ j live. grind (owned j),
+     λ l used. grind (active l),
+     λ j. grind (phases j))
+preservation (owned, active, phases) (device q i posted pending) =
+    (owned, active, λ j. grind (phases j))
+preservation (owned, active, phases) (register q i submitted) =
+    (λ j live. grind (owned j), λ l used. grind (active l), λ j. grind (phases j))
+preservation (owned, active, phases) (unlock q i registered) =
+    (λ j live. grind (owned j), λ l used. grind (active l), λ j. grind (phases j))
+preservation (owned, active, phases) (schedule q i low high first) =
+    (owned, active, λ j. grind (phases j))
+preservation (owned, active, phases) (interrupt q k used registered done) =
+    (λ j live. grind (owned j),
+     λ l valid. grind (active l, active k used),
+     λ j. grind (phases j))
+preservation (owned, active, phases) (resume q i ready saved) =
+    (λ j live. grind (owned j), λ l used. grind (active l), λ j. grind (phases j))
+
+pub invariant : {s t : Queue} → Invariant s → Run s t → Invariant t
+invariant ok (stop _) = ok
+invariant ok (next first rest) = invariant (preservation ok first) rest
+
+-- Two pending commands cannot share a descriptor head, regardless of
+-- their submission or completion order.
+pub unique : {q : Queue} → Run empty q → (i j : ℕ) → Posted q i → Posted q j →
+    q.token i ≡ q.token j → i ≡ j
+unique path i j left right same =
+    let (owned, active, phases) = invariant initial path in
+    grind (owned i left, owned j right)
+
+-- After popping k, exactly the owner registered for k becomes ready. The
+-- receipt survives reuse of k. The caller's stack is still pinned.
+pub delivery : {q : Queue} → Run empty q → (i k : ℕ) → q.stage i ≡ 3 →
+    q.token i ≡ k → q.done i ≡ true →
+    let r = notify q k in
+    Step q r × (r.ticket k ≡ 0) × (r.notifications i ≡ 1) × Pinned r i
+    × (r.owner i ≡ q.owner i)
+    × ((j : ℕ) → i ≢ j → r.notifications j ≡ q.notifications j)
+delivery path i k blocked same finished =
+    let (owned, active, phases) = invariant initial path in
+    let (pos, inside, match_id) = owned i grind in
+    (interrupt _ k grind grind grind, grind, grind (phases i), grind, refl, λ j other. grind)
+
+abbrev pub Stable : Queue → Queue → ℕ → Type 0
+Stable s t i = (s.stage i ≤ t.stage i) × (t.token i ≡ s.token i)
+    × (t.owner i ≡ s.owner i) × (t.base i ≡ s.base i)
+    × (t.response i ≡ s.response i)
+    × (s.done i ≡ true → t.done i ≡ true)
+
+pub stable : {s t : Queue} → Step s t → (i : ℕ) → 0 < s.stage i → Stable s t i
+stable (post q n k task addr status pos fresh inside free separate) i live = grind
+stable (device q n posted pending) i live = grind
+stable (register q n submitted) i live = grind
+stable (unlock q n registered) i live = grind
+stable (schedule q n low high first) i live = grind
+stable (interrupt q k used registered done) i live = grind
+stable (resume q n ready saved) i live = grind
+
+pub retained : {s t : Queue} → Run s t → (i : ℕ) → 0 < s.stage i → Stable s t i
+retained (stop q) i live = grind
+retained (next event rest) i live =
+    let one = stable event i live in
+    let all = retained rest i grind in
+    grind (one.5, all.5)
+
+-- A reused head can never make the old command runnable twice. Reading
+-- status requires both completion and a scheduler switch, in either order.
+pub once : {s t : Queue} → Run empty s → Run s t → (i : ℕ) → s.stage i ≡ 4 →
+    (t.notifications i ≡ 1) × (t.done i ≡ true)
+    × (t.stage i ≡ 5 → t.switched i ≡ true)
+once before path i notified =
+    let phases = (invariant (invariant initial before) path).2 in
+    grind (retained path i grind, phases i)
+
+-- The buffer and status cannot be released while hardware is using them.
+pub in_flight : {s t : Queue} → Run empty s → Run s t → (i : ℕ) → Posted s i →
+    t.done i ≡ false →
+    Posted t i × Pinned t i × (t.base i ≡ s.base i)
+    × (t.response i ≡ s.response i) × (t.ticket (s.token i) ≡ i)
+in_flight before path i waiting pending =
+    let (owned, active, phases) = invariant (invariant initial before) path in
+    let kept = retained path i waiting.0 in
+    grind (phases i, owned i)
+
+
+pub disjoint : {q : Queue} → Run empty q → (i j base : ℕ) →
+    Posted q i → Posted q j → i ≢ j →
+    let a = header base (q.token i) in
+    let b = header base (q.token j) in
+    ((a + 16 ≤ b) ⊎ (b + 16 ≤ a))
+    × ((q.token i + 3 ≤ q.token j) ⊎ (q.token j + 3 ≤ q.token i))
+    × (base + 512 ≤ a) × (a + 16 ≤ base + 4096)
+disjoint path i j base left right distinct =
+    let (owned, active, phases) = invariant initial path in
+    grind (owned i left, owned j right)
+
+pub read_only : (base cursor buf response token addr : ℕ) (writing : Bool) →
+    Separated base buf response → Head token →
+    span (header base token) 16 addr ≡ true →
+    writable base cursor buf response writing addr ≡ false
+read_only base cursor buf response token addr writing separate valid inside = grind
+
+pub write_source : (base cursor buf response addr : ℕ) →
+    Separated base buf response → span buf 512 addr ≡ true →
+    writable base cursor buf response true addr ≡ false
+write_source base cursor buf response addr separate inside = grind
+
+-- The device may finish immediately after submit. The guard prevents
+-- delivery until the TCB has registered. Show the concrete path where
+-- IRQ delivery runs even before the caller executes its switch.
+pub early : (task buf status : ℕ) →
+    let a = submit empty 1 0 task buf status in
+    let b = complete a 1 in
+    let c = advance b 1 2 in
+    let d = advance c 1 3 in
+    let e = notify d 0 in
+    let f = switch e 1 in
+    Run empty (advance f 1 5)
+early task buf status =
+    next (post empty 1 0 task buf status grind refl grind refl (λ j h. grind))
+      (next (device _ 1 grind refl)
+        (next (register _ 1 refl)
+          (next (unlock _ 1 refl)
+            (next (interrupt _ 0 grind refl refl)
+              (next (schedule _ 1 grind grind refl)
+                (next (resume _ 1 refl refl) (stop _)))))))
+
+
+-- The same head may be reassigned once an IRQ consumed it. The old
+-- response and payload cannot be handed to any new command before return.
+pub keep_exclusive : {s t : Queue} → Exclusive s → Step s t → Exclusive t
+keep_exclusive old (post q x k task buf reply pos fresh inside free separate) i j a b distinct =
+    grind (old i j, separate i, separate j)
+keep_exclusive old (device q x busy pending) i j a b distinct = old i j a b distinct
+keep_exclusive old (register q x posted) i j a b distinct = old i j grind grind distinct
+keep_exclusive old (unlock q x registered) i j a b distinct = old i j grind grind distinct
+keep_exclusive old (schedule q x low high first) i j a b distinct = old i j a b distinct
+keep_exclusive old (interrupt q k used registered done) i j a b distinct = old i j grind grind distinct
+keep_exclusive old (resume q x ready saved) i j a b distinct = old i j grind grind distinct
+
+pub exclusive : {s t : Queue} → Exclusive s → Run s t → Exclusive t
+exclusive old (stop _) = old
+exclusive old (next event rest) = exclusive (keep_exclusive old event) rest
+
+pub reused : {q : Queue} → Run empty q → (i j : ℕ) → q.stage i ≡ 4 → Posted q j →
+    q.token i ≡ q.token j →
+    (q.owner i ≢ q.owner j) × Apart (q.base i) (q.response i) (q.base j) (q.response j)
+reused path i j ready posted same =
+    exclusive (λ x y a b d. grind) path i j grind grind grind

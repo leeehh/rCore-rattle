@@ -1,0 +1,43 @@
+//! A two-slot instance of the arbitrary-length Inbox contract.
+use crate::hal::fifo::Inbox;
+
+#[derive(Drop)]
+pub struct Items {
+    pub size: u64,
+    pub first: u64,
+    pub second: u64,
+    pub value: u64,
+    ghost bound: { size ≤ 2 },
+}
+
+impl Inbox for Items {
+    ghost count = { λ q. q.size };
+    ghost staged = { λ q. q.value };
+    ghost ids = { λ q i. cond (eqb i 0) q.first q.second };
+    ghost space = { λ q. ltb q.size 2 };
+
+    #[total]
+    fn length(&self) -> u64 { self.size }
+
+    #[total]
+    fn insert(&mut self, index: u64) {
+        if index == 0 {
+            self.second = self.first;
+            self.first = self.value;
+        } else {
+            self.second = self.value;
+        }
+        self.size += 1;
+    }
+
+    #[total]
+    fn take(&mut self, index: u64) {
+        if index == 0 {
+            self.value = self.first;
+            self.first = self.second;
+        } else {
+            self.value = self.second;
+        }
+        self.size -= 1;
+    }
+}

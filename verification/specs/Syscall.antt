@@ -1,0 +1,41 @@
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use cond
+
+abbrev pub operation : ℕ → ℕ
+operation id =
+    cond (eqb id 24) 1 (
+    cond (eqb id 29) 2 (
+    cond (eqb id 30) 3 (
+    cond (eqb id 31) 4 (
+    cond (eqb id 56) 5 (
+    cond (eqb id 57) 6 (
+    cond (eqb id 59) 7 (
+    cond (eqb id 63) 8 (
+    cond (eqb id 64) 9 (
+    cond (eqb id 93) 10 (
+    cond (eqb id 101) 11 (
+    cond (eqb id 124) 12 (
+    cond (eqb id 129) 13 (
+    cond (eqb id 169) 14 (
+    cond (eqb id 172) 15 (
+    cond (eqb id 220) 16 (
+    cond (eqb id 221) 17 (
+    cond (eqb id 260) 18 (
+    cond (eqb id 1000) 19 (
+    cond (eqb id 1001) 20 (
+    cond (eqb id 1002) 21 (
+    cond (eqb id 1010) 22 (
+    cond (eqb id 1011) 23 (
+    cond (eqb id 1012) 24 (
+    cond (eqb id 1020) 25 (
+    cond (eqb id 1021) 26 (
+    cond (eqb id 1022) 27 (
+    cond (eqb id 1030) 28 (
+    cond (eqb id 1031) 29 (
+    cond (eqb id 1032) 30 (
+    cond (eqb id 2000) 31 (
+    cond (eqb id 2001) 32 (
+    cond (eqb id 3000) 33 (
+    cond (eqb id 3001) 34 (
+    0))))))))))))))))))))))))))))))))))

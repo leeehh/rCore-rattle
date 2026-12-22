@@ -1,0 +1,13 @@
+use crate::kernel::task;
+
+#[total]
+pub fn siblings(base: u64, i: u64, j: u64)
+    requires tids { i < j × j < 67108863 }
+{
+    let a = task::stack(base, i);
+    let b = task::stack(base, j);
+    let x = task::trap_va(i);
+    let y = task::trap_va(j);
+    prove! { b.0 ≡ true → a.0 ≡ true × a.1 + 8192 + 4096 ≤ b.1 };
+    prove! { y + 4096 ≤ x };
+}

@@ -1,0 +1,124 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from std.Bool use Bool, true, false, cond
+from native.Bool use eqb
+
+abbrev pub Prefix : ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Prefix n old new = (i : ℕ) → i < n → new i ≡ old i
+
+abbrev pub Suffix : ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Suffix n old new = (i : ℕ) → i < n → new i ≡ old (i + 1)
+
+-- 0 grants the lock, 1 yields, 2 parks on the wait queue.
+abbrev pub action : Bool → Bool → ℕ
+action held blocking = cond held (cond blocking 2 1) 0
+
+-- Sign-biased RV64 count. Natural subtraction truncates at zero.
+abbrev pub zero : ℕ
+zero = 0x8000000000000000
+
+abbrev pub debt : ℕ → ℕ
+debt count = zero - count
+
+abbrev pub available : ℕ → ℕ
+available count = count - zero
+
+-- A queue records logical TCB identities, not reusable numeric TIDs.
+-- These relations are the tail/prefix and front/suffix postconditions
+-- in hal/sync.rs, with an arbitrary queue length.
+pub record Queue : Type 0 where
+  pub size : ℕ
+  pub ids : ℕ → ℕ
+
+abbrev pub Distinct : Queue → Type 0
+Distinct q = (i j : ℕ) → i < q.size → j < q.size → q.ids i ≡ q.ids j → i ≡ j
+
+abbrev pub Missing : Queue → ℕ → Type 0
+Missing q x = (i : ℕ) → i < q.size → q.ids i ≡ x → ⊥
+
+abbrev pub Pushed : Queue → Queue → ℕ → Type 0
+Pushed q r x = (r.size ≡ q.size + 1) × (r.ids q.size ≡ x) × Prefix q.size q.ids r.ids
+
+abbrev pub Popped : Queue → Queue → ℕ → Type 0
+Popped q r x = (r.size + 1 ≡ q.size) × (x ≡ q.ids 0) × Suffix r.size q.ids r.ids
+
+abbrev pub empty : Queue
+empty = record { size = 0; ids = λ _. 0; }
+
+-- Owners are observed separately in the resource ledger. Releasing one
+-- entry leaves all other entries intact. Exclusivity must be preserved.
+pub record Lock : Type 0 where
+  pub held : Bool
+  pub owns : ℕ → Bool
+  pub waiters : Queue
+
+abbrev pub initial : Lock
+initial = record { held = false; owns = λ _. false; waiters = empty; }
+
+abbrev pub Exclusive : Lock → Type 0
+Exclusive s = (i j : ℕ) → s.owns i ≡ true → s.owns j ≡ true → i ≡ j
+
+abbrev pub Valid : Lock → Type 0
+Valid s = Distinct s.waiters × Exclusive s
+    × (s.held ≡ false → s.waiters.size ≡ 0)
+    × ((i : ℕ) → s.owns i ≡ true → s.held ≡ true × Missing s.waiters i)
+
+abbrev pub grant : Lock → ℕ → Lock
+grant s x = record s {
+    held = true; owns = λ i. cond (eqb i x) true (s.owns i);
+}
+
+abbrev pub release : Lock → ℕ → Lock
+release s x = record s {
+    held = false; owns = λ i. cond (eqb i x) false (s.owns i);
+}
+
+abbrev pub transfer : Lock → Queue → ℕ → ℕ → Lock
+transfer s q x y = record (grant (release s x) y) { waiters = q; }
+
+pub data LockStep : Lock → Lock → Type 0 where
+  acquire : (s : Lock) (x : ℕ) (blocking : Bool) →
+    action s.held blocking ≡ 0 → LockStep s (grant s x)
+  retry : (s : Lock) → action s.held false ≡ 1 → LockStep s s
+  park : (s : Lock) (q : Queue) (x : ℕ) →
+    action s.held true ≡ 2 → s.owns x ≡ false → Missing s.waiters x → Pushed s.waiters q x →
+    LockStep s (record s { waiters = q; })
+  unlock : (s : Lock) (x : ℕ) → s.owns x ≡ true → s.waiters.size ≡ 0 →
+    LockStep s (release s x)
+  hand : (s : Lock) (q : Queue) (x y : ℕ) → s.owns x ≡ true → Popped s.waiters q y →
+    LockStep s (transfer s q x y)
+
+pub data LockSteps : Lock → Lock → Type 0 where
+  idle : (s : Lock) → LockSteps s s
+  more : {s t u : Lock} → LockStep s t → LockSteps t u → LockSteps s u
+
+-- One count observation and a separate observation of the detector's free
+-- units. An up is legal even if the caller has never taken a permit.
+pub record Sem : Type 0 where
+  pub count : ℕ
+  pub free : ℕ
+  pub waiters : Queue
+
+abbrev pub semaphore : ℕ → Sem
+semaphore n = record { count = zero + n; free = n; waiters = empty; }
+
+abbrev pub Balanced : Sem → Type 0
+Balanced s = Distinct s.waiters × (s.waiters.size ≡ debt s.count)
+    × (s.free ≡ available s.count)
+
+pub data SemStep : Sem → Sem → Type 0 where
+  deny : (s : Sem) → SemStep s s
+  take : (s : Sem) → zero < s.count →
+    SemStep s (record s { count = s.count - 1; free = s.free - 1; })
+  sleep : (s : Sem) (q : Queue) (x : ℕ) → 0 < s.count → s.count ≤ zero →
+    Missing s.waiters x → Pushed s.waiters q x →
+    SemStep s (record s { count = s.count - 1; waiters = q; })
+  offer : (s : Sem) → zero < s.count + 1 →
+    SemStep s (record s { count = s.count + 1; free = s.free + 1; })
+  deliver : (s : Sem) (q : Queue) (x : ℕ) → s.count + 1 ≤ zero →
+    Popped s.waiters q x →
+    SemStep s (record s { count = s.count + 1; free = (s.free + 1) - 1; waiters = q; })
+
+pub data SemSteps : Sem → Sem → Type 0 where
+  stop : (s : Sem) → SemSteps s s
+  step : {s t u : Sem} → SemStep s t → SemSteps t u → SemSteps s u

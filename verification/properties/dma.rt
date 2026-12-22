@@ -1,0 +1,14 @@
+use crate::kernel::dma;
+
+#[total]
+pub fn allocation(base: u64, end: u64, pages: u64, i: u64)
+    requires { base + pages < end × end < 0x100000000000 × i < pages }
+{
+    let run = dma::reserve(base, end, pages);
+    let low = dma::descending(run.1, pages, pages - 1);
+    let page = dma::descending(run.1, pages, pages - i - 1);
+    let start = dma::physical(low);
+    let addr = dma::physical(page);
+    let free = dma::release_page(low, i);
+    prove! { run.0 ≡ true × low ≡ base × free ≡ page × addr ≡ start + 4096 * i };
+}

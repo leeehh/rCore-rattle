@@ -1,0 +1,86 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from native.Bool use eqb, ltb
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
+
+-- The tag distinguishes holes, sockets, idle listeners and armed listeners.
+abbrev pub Key : Type 0
+Key = ℕ × ℕ × ℕ × ℕ
+
+abbrev pub action : Bool → Bool → Bool → ℕ → ℕ
+action syn fin ack len =
+    cond syn 1 (cond fin 2 (cond (ack && eqb len 0) 0 3))
+
+abbrev pub cut : ℕ → ℕ → ℕ → ℕ
+cut len offset capacity = cond (ltb (offset + capacity) len) (offset + capacity) len
+
+-- A packet identity fixes the bytes and endpoint at decode time. UDP and
+-- TCP both project to (1, remote IPv4, local port, remote port).
+abbrev pub Found : (ℕ → Key) → ℕ → Key → ℕ → Type 0
+Found rows len key i = (i < len) × (rows i ≡ key) × ((j : ℕ) → j < i → rows j ≢ key)
+
+-- One lifetime of one mailbox. Closing or reusing a slot starts a fresh
+-- history. Observations of the three sequences stop at their lengths.
+pub record Mail : Type 0 where
+  pub key : Key
+  pub arrivals : ℕ
+  pub reads : ℕ
+  pub size : ℕ
+  pub delivered : ℕ → ℕ
+  pub popped : ℕ → ℕ
+  pub pending : ℕ → ℕ
+
+abbrev pub fresh : Key → Mail
+fresh key = record {
+    key = key; arrivals = 0; reads = 0; size = 0;
+    delivered = λ _. 0; popped = λ _. 0; pending = λ _. 0;
+}
+
+abbrev pub FIFO : (ℕ → Key) → Mail → Type 0
+FIFO dst m = (m.arrivals ≡ m.reads + m.size)
+  × ((i : ℕ) → i < m.arrivals → dst (m.delivered i) ≡ m.key)
+  × ((i : ℕ) → i < m.reads → m.popped i ≡ m.delivered i)
+  × ((i : ℕ) → i < m.size → m.pending i ≡ m.delivered (m.reads + i))
+
+-- The transition premises below use exactly the queue postconditions.
+-- Only the model records the history of packets already consumed.
+abbrev pub append : Mail → ℕ → (ℕ → ℕ) → Mail
+append m packet after = record m {
+    arrivals = m.arrivals + 1; size = m.size + 1;
+    delivered = λ i. cond (eqb i m.arrivals) packet (m.delivered i);
+    pending = after;
+}
+
+abbrev pub remove : Mail → ℕ → (ℕ → ℕ) → Mail
+remove m packet after = record m {
+    reads = m.reads + 1; size = m.size - 1;
+    popped = λ i. cond (eqb i m.reads) packet (m.popped i);
+    pending = after;
+}
+
+abbrev pub Boxes : Type 0
+Boxes = ℕ → Mail
+
+abbrev pub update : Boxes → ℕ → Mail → Boxes
+update s i m j = cond (eqb j i) m (s j)
+
+abbrev pub Valid : (ℕ → Key) → Boxes → Type 0
+Valid dst s = (i : ℕ) → FIFO dst (s i)
+
+pub data Step (dst : ℕ → Key) : Boxes → Boxes → Type 0 where
+  reset : (s : Boxes) (i : ℕ) (key : Key) → Step dst s (update s i (fresh key))
+  poll : (s : Boxes) → Step dst s s
+  deliver : (s : Boxes) (len i packet : ℕ) (after : ℕ → ℕ) →
+    Found (λ j. (s j).key) len (dst packet) i → (dst packet).0 ≡ 1 →
+    after (s i).size ≡ packet →
+    ((j : ℕ) → j < (s i).size → after j ≡ (s i).pending j) →
+    Step dst s (update s i (append (s i) packet after))
+  read : (s : Boxes) (i packet : ℕ) (after : ℕ → ℕ) →
+    0 < (s i).size → packet ≡ (s i).pending 0 →
+    ((j : ℕ) → j < (s i).size - 1 → after j ≡ (s i).pending (j + 1)) →
+    Step dst s (update s i (remove (s i) packet after))
+
+pub data Run (dst : ℕ → Key) : Boxes → Boxes → Type 0 where
+  here : (s : Boxes) → Run dst s s
+  next : {s t u : Boxes} → Step dst s t → Run dst t u → Run dst s u

@@ -1,0 +1,8 @@
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use cond
+
+-- Device numbers are distinct from PLIC interrupt IDs.
+abbrev pub route : ℕ → ℕ
+route irq = cond (eqb irq 5) 1 (cond (eqb irq 6) 2
+           (cond (eqb irq 8) 3 (cond (eqb irq 10) 4 0)))

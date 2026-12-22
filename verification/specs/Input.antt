@@ -1,0 +1,25 @@
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.rcore.specs.Net use Mail, Key, append, remove
+from std.Path use ◌≡◌
+abbrev pub packed : ℕ → ℕ → ℕ → ℕ
+packed kind code value = (kind * 65536 + code) * 4294967296 + value
+
+
+-- One physical queue per stream. Reuse the mailbox sequence model with
+-- a constant destination, independent of the event or UART byte value.
+abbrev pub stream : ℕ → Key
+stream n = (1, 0, 0, 0)
+
+pub data Step : Mail → Mail → Type 0 where
+  push : (s : Mail) (value : ℕ) (after : ℕ → ℕ) →
+    after s.size ≡ value → ((j : ℕ) → j < s.size → after j ≡ s.pending j) →
+    Step s (append s value after)
+  pop : (s : Mail) (value : ℕ) (after : ℕ → ℕ) →
+    0 < s.size → value ≡ s.pending 0 →
+    ((j : ℕ) → j < s.size - 1 → after j ≡ s.pending (j + 1)) →
+    Step s (remove s value after)
+  idle : (s : Mail) → Step s s
+
+pub data Run : Mail → Mail → Type 0 where
+  here : (s : Mail) → Run s s
+  next : {s t u : Mail} → Step s t → Run t u → Run s u

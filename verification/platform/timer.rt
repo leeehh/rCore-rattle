@@ -1,0 +1,27 @@
+/// One observed registration. The shared loop is parametric in heap size.
+#[derive(Drop)]
+pub struct Alarm {
+    pub expiry: u64,
+    pub present: bool,
+    pub fired: bool,
+    ghost once: { present ≡ true → fired ≡ false },
+}
+impl crate::hal::timer::Alarms for Alarm {
+    ghost count = { λ a. cond a.present 1 0 };
+    ghost first = { λ a. a.expiry };
+    ghost expiry = { λ a. a.expiry };
+    ghost present = { λ a. a.present };
+    ghost delivered = { λ a. cond a.fired 1 0 };
+
+    #[total]
+    fn len(&self) -> u64 { if self.present { 1 } else { 0 } }
+
+    #[total]
+    fn earliest(&self) -> u64 { self.expiry }
+
+    #[total]
+    fn wake_first(&mut self) {
+        self.present = false;
+        self.fired = true;
+    }
+}

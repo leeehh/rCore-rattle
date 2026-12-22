@@ -1,0 +1,36 @@
+from Rattle.rcore.specs.Input use packed
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌
+from std.Path use ◌≡◌
+from Rattle.rcore.specs.Input use stream, Step, push, pop, idle, Run, here, next
+from Rattle.rcore.specs.Net use Mail, FIFO, fresh
+from Rattle.rcore.crate.proofs.Net use empty, enqueued, dequeued
+from std.Path use refl
+
+-- The all-zero input record coincides with the empty ABI result.
+pub zero : (k c v : ℕ) → packed k c v ≡ 0 → (k ≡ 0 × c ≡ 0 × v ≡ 0)
+zero k c v h = grind
+
+pub injective : (k c v x y z : ℕ) → c < 65536 → y < 65536 →
+    v < 4294967296 → z < 4294967296 → packed k c v ≡ packed x y z →
+    (k ≡ x × c ≡ y × v ≡ z)
+injective k c v x y z a b d e eq = grind
+
+
+abbrev pub Valid : Mail → Type 0
+Valid s = (s.key ≡ stream 0) × FIFO stream s
+
+pub step : {s t : Mail} → Valid s → Step s t → Valid t
+step (k, ok) (push s v after last kept) =
+    (k, enqueued {dst = stream} {m = s} ok v after k last kept)
+step (k, ok) (pop s v after positive first kept) =
+    (k, dequeued {dst = stream} {m = s} ok v after positive first kept)
+step valid (idle _) = valid
+
+pub invariant : {s t : Mail} → Valid s → Run s t → Valid t
+invariant valid (here _) = valid
+invariant valid (next event rest) = invariant (step valid event) rest
+
+pub ordered : {t : Mail} → Run (fresh (stream 0)) t →
+    (i : ℕ) → i < t.reads → t.popped i ≡ t.delivered i
+ordered path i inside =
+    (invariant (refl, empty stream (stream 0)) path).1.2 i inside

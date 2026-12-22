@@ -1,0 +1,18 @@
+use crate::kernel::timer;
+use crate::platform::timer::Alarm;
+
+#[total]
+pub fn wake_at(expiry: u64, now: u64, cancelled: bool) {
+    let mut alarm = Alarm { expiry, present: !cancelled, fired: false };
+    timer::drain(&mut alarm, now);
+    prove! { alarm.fired ≡ true ↔ (cancelled ≡ false × expiry ≤ now) };
+    timer::drain(&mut alarm, 0xffff_ffff_ffff_ffff);
+    prove! { alarm.present ≡ false × (alarm.fired ≡ true ↔ cancelled ≡ false) };
+}
+
+#[total]
+pub fn from_dtb() {
+    let now = timer::millis(10_000_001, 10_000_000);
+    let next = timer::deadline(10_000_001, 10_000_000);
+    prove! { now ≡ 1000 × next ≡ 10_100_001 };
+}

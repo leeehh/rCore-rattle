@@ -6,7 +6,6 @@ Cargo.lock
 /os/.gdb_history
 /os/virt.out
 /os/vendor/
-/os/src/linker.ld
 
 # Independent checkout for chapters 2 through 8
 /user/

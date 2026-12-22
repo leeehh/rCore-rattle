@@ -1,0 +1,99 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.rcore.crate.given use verified-inode-visit-given, verified-inode-transfer-given
+from Rattle.rcore.specs.Storage use physical, effect
+from Rattle.rcore.crate.given use verified-bitmap-first-given, verified-cache-select-given
+from Rattle.rcore.specs.Storage use Occupied, Miss, Pinned
+from Rattle.rcore.crate.given use kernel-net-first-given
+from Rattle.rcore.crate.given use kernel-timer-drain-given
+from Rattle.rcore.crate.given use kernel-fs-fd-first-given
+from native.Bool use ltb
+from std.Bool use false, true
+from Prim.Native.Nat use ◌<◌, ◌+◌, ◌-◌, ◌≤◌, ◌*◌, bit_or, ◌%◌
+from std.Path use ◌≡◌
+from Rattle.rcore.specs use cold, cleared
+from Rattle.rcore.specs.Storage use changed
+from Rattle.rcore.crate.given use kernel-bss-clear-given
+from std.Logic use ◌⊎◌, ◌≢◌
+abbrev pub kernel-bss-clear {𝓁} : (generics : _) → kernel-bss-clear-given {𝓁, _} generics
+kernel-bss-clear generics = record {
+  loop-offset = λ now.
+      (now.offset ≤ now.count)
+      × (generics.P-Platform.watch now.port.old ≡ generics.P-Platform.watch now.args.port.old)
+      × (generics.P-Platform.byte now.port.old ≡ cleared now.start (now.start + now.offset)
+           (generics.P-Platform.watch now.args.port.old) (generics.P-Platform.byte now.args.port.old))
+      × (generics.P-Platform.phase now.port.old ≡ cold)
+      × (now.start + now.count ≡ now.end)
+      × (generics.P-Platform.next now.port.old ≡ now.start + now.offset)
+      × (generics.P-Platform.limit now.port.old ≡ now.end);
+  loop-offset-measure = λ now. now.count - now.offset;
+}
+
+abbrev pub verified-bitmap-first {𝓁} : (g : _) → verified-bitmap-first-given {𝓁, _} g
+verified-bitmap-first g = record {
+  loop-index = λ n. n.index ≤ n.limit × n.limit ≡ g.B-Bits.capacity n.bits.now
+                    × Occupied (g.B-Bits.used n.bits.now) n.index;
+  loop-index-measure = λ n. n.limit - n.index;
+}
+abbrev pub verified-cache-select {𝓁} : (g : _) → verified-cache-select-given {𝓁, _} g
+verified-cache-select g = record {
+  loop-index = λ n. n.index ≤ n.count × n.count ≡ g.Q-Slots.count n.queue.now × n.count ≤ 16
+       × Miss (g.Q-Slots.blocks n.queue.now) n.block n.index
+       × ((n.victim ≡ n.count × Pinned (g.Q-Slots.pinned n.queue.now) n.index)
+          ⊎ (n.victim < n.index × Pinned (g.Q-Slots.pinned n.queue.now) n.victim
+             × g.Q-Slots.pinned n.queue.now n.victim ≡ false));
+  loop-index-measure = λ n. n.count - n.index;
+}
+
+abbrev pub verified-inode-visit {𝓁} : (g : _) → verified-inode-visit-given {𝓁, _} g
+verified-inode-visit g = record {
+  loop-rank = λ n. n.start ≤ n.rank × n.rank ≤ n.stop × n.stop ≤ 16670
+    × n.start ≡ physical n.old × n.stop ≡ physical n.end
+    × g.T-Tree.cursor n.tree.old ≡ n.rank
+    × g.T-Tree.watch n.tree.old ≡ g.T-Tree.watch n.args.tree.old
+    × g.T-Tree.source n.tree.old ≡ g.T-Tree.source n.args.tree.old
+    × g.T-Tree.visits n.tree.old ≡ changed n.start n.rank (g.T-Tree.watch n.args.tree.old) 0 1
+    × g.T-Tree.target n.tree.old ≡ changed n.start n.rank (g.T-Tree.watch n.args.tree.old)
+        (g.T-Tree.target n.args.tree.old) (g.T-Tree.source n.args.tree.old);
+  loop-rank-measure = λ n. n.stop - n.rank;
+}
+abbrev pub verified-inode-transfer {𝓁} : (g : _) → verified-inode-transfer-given {𝓁, _} g
+verified-inode-transfer g = record {
+  loop-done = λ n. n.done ≤ n.len × 0 < n.len × n.start + n.len ≤ n.size × n.size ≤ 8468480
+    × g.P-Transfer.cursor n.port.old ≡ n.done × g.P-Transfer.base n.port.old ≡ n.start
+    × g.P-Transfer.watch n.port.old ≡ g.P-Transfer.watch n.args.port.old
+    × g.P-Transfer.source n.port.old ≡ g.P-Transfer.source n.args.port.old
+    × g.P-Transfer.target n.port.old ≡ effect (g.P-Transfer.watch n.args.port.old) n.done
+        (g.P-Transfer.target n.args.port.old) (g.P-Transfer.source n.args.port.old);
+  loop-done-measure = λ n. n.len - n.done;
+}
+
+abbrev pub kernel-net-first {𝓁} : (g : _) → kernel-net-first-given {𝓁, _} g
+kernel-net-first g = record {
+  loop-i = λ n.
+      (n.i ≤ n.end) × (n.end ≡ g.T-Rows.count n.rows.now)
+      × ((i : _) → i < n.i → g.T-Rows.cells n.rows.now i ≢ n.key);
+  loop-i-measure = λ n. n.end - n.i;
+}
+
+abbrev pub kernel-timer-drain {𝓁} : (g : _) → kernel-timer-drain-given {𝓁, _} g
+kernel-timer-drain g = record {
+    loop-left = λ n.
+       (n.left ≡ g.A-Alarms.count n.q.old)
+     × (g.A-Alarms.present n.q.old ≡ true → 0 < n.left)
+     × (g.A-Alarms.expiry n.q.old ≡ g.A-Alarms.expiry n.args.q.old)
+     × ((g.A-Alarms.present n.q.old ≡ g.A-Alarms.present n.args.q.old
+            × g.A-Alarms.delivered n.q.old ≡ g.A-Alarms.delivered n.args.q.old)
+       ⊎ (g.A-Alarms.present n.args.q.old ≡ true × g.A-Alarms.present n.q.old ≡ false
+            × g.A-Alarms.expiry n.args.q.old ≤ n.now
+            × g.A-Alarms.delivered n.q.old ≡ g.A-Alarms.delivered n.args.q.old + 1));
+    loop-left-measure = λ n. n.left;
+}
+
+abbrev pub kernel-fs-fd-first {𝓁} : (g : _) → kernel-fs-fd-first-given {𝓁, _} g
+kernel-fs-fd-first g = record {
+  loop-i = λ n.
+      (n.i ≤ n.size) × (n.size ≡ g.T-Table.count n.table.now)
+      × ((i : _) → i < n.i → g.T-Table.slots n.table.now i ≡ 0 → ⊥);
+  loop-i-measure = λ n. n.size - n.i;
+}
