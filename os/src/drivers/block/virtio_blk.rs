@@ -1,63 +1,60 @@
 use super::BlockDevice;
+use super::queue::Controller;
 use crate::DEV_NON_BLOCKING_ACCESS;
 use crate::board::VIRTIO_BLOCK;
-use crate::drivers::bus::virtio::VirtioHal;
 use crate::sync::{Condvar, UPIntrFreeCell};
 use crate::task::schedule;
 use alloc::collections::BTreeMap;
-use virtio_drivers::{BlkResp, RespStatus, VirtIOBlk, VirtIOHeader};
+use virtio_drivers::{BlkResp, VirtIOHeader};
 
 pub struct VirtIOBlock {
-    virtio_blk: UPIntrFreeCell<VirtIOBlk<'static, VirtioHal>>,
+    virtio_blk: UPIntrFreeCell<Controller>,
     condvars: BTreeMap<u16, Condvar>,
 }
 
 impl BlockDevice for VirtIOBlock {
     fn read_block(&self, block_id: usize, buf: &mut [u8]) {
+        let mut resp = BlkResp::default();
         let nb = *DEV_NON_BLOCKING_ACCESS.exclusive_access();
         if nb {
-            let mut resp = BlkResp::default();
             let task_cx_ptr = self.virtio_blk.exclusive_session(|blk| {
-                let token = unsafe { blk.read_block_nb(block_id, buf, &mut resp).unwrap() };
-                self.condvars.get(&token).unwrap().wait_no_sched()
+                let token = unsafe { blk.read_block_nb(block_id, buf, &mut resp) };
+                self.condvars[&token].wait_no_sched()
             });
             schedule(task_cx_ptr);
-            assert_eq!(
-                resp.status(),
-                RespStatus::Ok,
-                "Error when reading VirtIOBlk"
-            );
         } else {
-            self.virtio_blk
-                .exclusive_access()
-                .read_block(block_id, buf)
-                .expect("Error when reading VirtIOBlk");
+            let mut blk = self.virtio_blk.exclusive_access();
+            let token = unsafe { blk.read_block_nb(block_id, buf, &mut resp) };
+            blk.wait(token);
         }
+        assert!(
+            Controller::successful(&resp),
+            "Error when reading VirtIOBlk"
+        );
     }
     fn write_block(&self, block_id: usize, buf: &[u8]) {
+        let mut resp = BlkResp::default();
         let nb = *DEV_NON_BLOCKING_ACCESS.exclusive_access();
         if nb {
-            let mut resp = BlkResp::default();
             let task_cx_ptr = self.virtio_blk.exclusive_session(|blk| {
-                let token = unsafe { blk.write_block_nb(block_id, buf, &mut resp).unwrap() };
-                self.condvars.get(&token).unwrap().wait_no_sched()
+                let token = unsafe { blk.write_block_nb(block_id, buf, &mut resp) };
+                self.condvars[&token].wait_no_sched()
             });
             schedule(task_cx_ptr);
-            assert_eq!(
-                resp.status(),
-                RespStatus::Ok,
-                "Error when writing VirtIOBlk"
-            );
         } else {
-            self.virtio_blk
-                .exclusive_access()
-                .write_block(block_id, buf)
-                .expect("Error when writing VirtIOBlk");
+            let mut blk = self.virtio_blk.exclusive_access();
+            let token = unsafe { blk.write_block_nb(block_id, buf, &mut resp) };
+            blk.wait(token);
         }
+        assert!(
+            Controller::successful(&resp),
+            "Error when writing VirtIOBlk"
+        );
     }
     fn handle_irq(&self) {
         self.virtio_blk.exclusive_session(|blk| {
-            while let Ok(token) = blk.pop_used() {
+            blk.ack();
+            while let Some(token) = blk.pop_used() {
                 self.condvars.get(&token).unwrap().signal();
             }
         });
@@ -67,9 +64,7 @@ impl BlockDevice for VirtIOBlock {
 impl VirtIOBlock {
     pub fn new() -> Self {
         let virtio_blk = unsafe {
-            UPIntrFreeCell::new(
-                VirtIOBlk::<VirtioHal>::new(&mut *(VIRTIO_BLOCK as *mut VirtIOHeader)).unwrap(),
-            )
+            UPIntrFreeCell::new(Controller::new(&mut *(VIRTIO_BLOCK as *mut VirtIOHeader)))
         };
         let mut condvars = BTreeMap::new();
         let channels = virtio_blk.exclusive_access().virt_queue_size();

@@ -5,10 +5,8 @@ use crate::task::current_process;
 const FB_VADDR: usize = 0x10000000;
 
 pub fn sys_framebuffer() -> isize {
-    let fb = GPU_DEVICE.get_framebuffer();
-    let len = fb.len();
-    // println!("[kernel] FrameBuffer: addr 0x{:X}, len {}", fb.as_ptr() as usize , len);
-    let fb_start_pa = PhysAddr::from(fb.as_ptr() as usize);
+    let (address, len) = GPU_DEVICE.framebuffer();
+    let fb_start_pa = PhysAddr::from(address);
     assert!(fb_start_pa.aligned());
     let fb_start_ppn = fb_start_pa.floor();
     let fb_start_vpn = VirtAddr::from(FB_VADDR).floor();

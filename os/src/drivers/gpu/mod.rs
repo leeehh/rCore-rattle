@@ -8,7 +8,7 @@ use tinybmp::Bmp;
 use virtio_drivers::{VirtIOGpu, VirtIOHeader};
 
 pub trait GpuDevice: Send + Sync + Any {
-    fn get_framebuffer(&self) -> &mut [u8];
+    fn framebuffer(&self) -> (usize, usize);
     fn flush(&self);
 }
 
@@ -18,7 +18,7 @@ lazy_static::lazy_static!(
 
 pub struct VirtIOGpuWrapper {
     gpu: UPIntrFreeCell<VirtIOGpu<'static, VirtioHal>>,
-    fb: &'static [u8],
+    fb: (usize, usize),
 }
 static BMP_DATA: &[u8] = include_bytes!("../../assert/mouse.bmp");
 impl VirtIOGpuWrapper {
@@ -28,9 +28,7 @@ impl VirtIOGpuWrapper {
                 VirtIOGpu::<VirtioHal>::new(&mut *(VIRTIO_GPU as *mut VirtIOHeader)).unwrap();
 
             let fbuffer = virtio.setup_framebuffer().unwrap();
-            let len = fbuffer.len();
-            let ptr = fbuffer.as_mut_ptr();
-            let fb = core::slice::from_raw_parts_mut(ptr, len);
+            let fb = (fbuffer.as_ptr() as usize, fbuffer.len());
 
             let bmp = Bmp::<Rgb888>::from_slice(BMP_DATA).unwrap();
             let raw = bmp.as_raw();
@@ -58,10 +56,7 @@ impl GpuDevice for VirtIOGpuWrapper {
     fn flush(&self) {
         self.gpu.exclusive_access().flush().unwrap();
     }
-    fn get_framebuffer(&self) -> &mut [u8] {
-        unsafe {
-            let ptr = self.fb.as_ptr() as *const _ as *mut u8;
-            core::slice::from_raw_parts_mut(ptr, self.fb.len())
-        }
+    fn framebuffer(&self) -> (usize, usize) {
+        self.fb
     }
 }
