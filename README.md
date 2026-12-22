@@ -87,7 +87,7 @@ rCore/
 | `chN` | 各章参考内核，用于对照运行行为 |
 | `chN-rattle` | 在对应参考内核上独立开发，维护共享代码、平台模型、规格和证明 |
 
-目前第 1、2 章已接入双编译框架。将 `N` 设为章节号，在仓库根目录执行以下命令。需要[外部用户程序](#外部用户程序)的章节请先准备好 `user/`。
+将 `N` 设为章节号，在仓库根目录执行以下命令。需要[外部用户程序](#外部用户程序)的章节请先准备好 `user/`。
 
 ```bash
 N=1
@@ -161,7 +161,5 @@ cargo test --manifest-path tools/rs2rt/Cargo.toml --all-targets -- --include-ign
 ```
 
 脚本在缺少 `user/` 时克隆 [rCore-Tutorial-Test](https://github.com/LearningOS/rCore-Tutorial-Test)，已有仓库则复用本地源码。它按需应用 `scripts/user-nightly.patch`，已打补丁时自动跳过。切换章节后可以重复执行。
-
-脚本优先使用当前分支的补丁。在 `main` 上，它依次从本地 `ch2-rattle` 和远程跟踪分支 `origin/ch2-rattle` 读取补丁，无需切换分支。补丁适配 Rust 工具链、RV64 目标、用户库以及第 7、8 章的函数指针和汇编写法。
 
 `ch9` 使用仓内的 `user-ch9/`。QEMU 需支持 VirtIO 和用户模式网络，宿主机需留出 UDP 6200 和 TCP 6201 端口。在 `os/` 下使用 `make run TEST=1` 运行用户测试，使用 `make run GUI=on` 启动图形界面。
